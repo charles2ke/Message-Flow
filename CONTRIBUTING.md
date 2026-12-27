@@ -50,7 +50,7 @@ dotnet test tests/MessageFlow.Tests/MessageFlow.Tests.csproj \
 (cd java && mvn verify && mvn javadoc:javadoc)
 
 # Python
-(cd python && pip install -e ".[dev]" && ruff check src tests && ruff format --check src tests && pytest --cov=messageflow --cov-fail-under=100)
+(cd python && pip install --require-hashes -r requirements-dev.txt && pip install --no-build-isolation -e . && ruff check src tests && ruff format --check src tests && pytest --cov=messageflow --cov-fail-under=100)
 
 # Node
 (cd node && npm ci && npm run typecheck && npm test)
@@ -60,6 +60,17 @@ dotnet test tests/MessageFlow.Tests/MessageFlow.Tests.csproj \
 ```
 
 Comma-separated MSBuild `-p` values must be escaped as `%2c` in a shell, as above.
+
+NuGet lock files are updated by `dotnet restore MessageFlow.slnx` and CI verifies them with
+`--locked-mode`. To update Python development dependencies, change `requirements-dev.in` and
+regenerate `requirements-dev.txt` with pip-tools 7.7.0:
+
+```bash
+cd python
+pip install pip-tools==7.7.0
+pip-compile --generate-hashes --allow-unsafe --strip-extras --no-header \
+  --output-file requirements-dev.txt requirements-dev.in
+```
 
 If you added or changed a public C# type, regenerate the README API table:
 

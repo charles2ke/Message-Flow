@@ -75,8 +75,9 @@ dependencies, so the transitive attack surface of adopting it is the library its
 
 CodeQL (`security-extended`) over the C#, Java, Python and TypeScript sources, and the .NET CI
 build, run on push and pull requests targeting `main`. Dependency review runs on pull requests
-only. OpenSSF Scorecard runs weekly and on push to `main`. A vulnerable-package audit currently
-covers the NuGet ecosystem only (`dotnet list package --vulnerable --include-transitive` in CI).
+only. OpenSSF Scorecard runs weekly and on push to `main`. CI audits NuGet dependencies
+(`dotnet list package --vulnerable --include-transitive`) and npm dependencies (`npm audit`), while
+dependency review checks proposed manifest and lockfile changes across ecosystems on pull requests.
 Releases are built by GitHub Actions with pinned workflow permissions, and ship an SBOM and a
 signed build provenance attestation for the .NET, Java and Python artifacts (the npm artifact uses
 `npm publish --provenance` instead). See [ENTERPRISE.md](ENTERPRISE.md#supply-chain-assurance) for

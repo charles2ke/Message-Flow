@@ -20,7 +20,7 @@ questions without a support ticket.
 | Persistence | None; no files, no configuration, no environment variables |
 | Native code / P-Invoke / reflection | None |
 | Thread safety | A built chain is immutable and safe to share across threads |
-| Test coverage gate | 100% line/branch/method for C#, 100% coverage with branch measurement for Python; Java and Node have no enforced coverage gate |
+| Test coverage gate | 100% line/branch/method for C#, 100% for Python, at least 99% lines/80% branches for Java, and 98% lines/95% branches/97% functions for Node |
 | Source of truth | This repository; releases are built only by GitHub Actions from a `v*` tag |
 | Vulnerability reporting | Private GitHub security advisory, see [SECURITY.md](SECURITY.md) |
 
@@ -77,6 +77,16 @@ handlers or log sinks before it reaches an exception message.
 - **FIPS and hardened runtimes.** No cryptography is used, so the library imposes no constraint on a
   FIPS-validated runtime, and it runs unchanged under trimming, AOT, or a restricted security
   manager because it uses no reflection or dynamic code generation.
+- **Service-only controls.** Authentication and authorization, per-environment application
+  configuration, health/metrics endpoints, request timeouts/retries, graceful process shutdown,
+  and application error tracking do not apply: MessageFlow is an in-process library, not a hosted
+  service, and it owns no process, endpoint, credentials, or external I/O. Applications provide
+  those controls at their hosting and handler boundaries, including mapping the optional logging
+  and tracing hooks into their structured observability stack. The library does propagate
+  cancellation tokens.
+- **Load testing.** The project has no serving endpoint or deployment profile to load-test. Its
+  BenchmarkDotNet suite measures library composition and execution costs on `main` and on demand;
+  consumers should load-test their own applications and handlers.
 - **Determinism of builds.** The .NET package is built with `Deterministic`,
   `ContinuousIntegrationBuild` and SourceLink, and ships a symbol package, so a binary can be mapped
   back to the exact commit it was built from.
@@ -90,9 +100,10 @@ Controls that run automatically in this repository:
 | CodeQL, `security-extended` queries | `.github/workflows/codeql.yml` | C#, Java, Python, TypeScript |
 | Dependency review on pull requests | `.github/workflows/dependency-review.yml` | fails on any known-vulnerable dependency |
 | OpenSSF Scorecard | `.github/workflows/scorecard.yml` | weekly, results published to code scanning |
-| Vulnerable package audit | `.github/workflows/ci.yml` | `dotnet list package --vulnerable --include-transitive` |
+| Vulnerable package audit | `.github/workflows/ci.yml`, `.github/workflows/node-ci.yml` | NuGet audit includes transitive packages; npm audit fails on high or critical findings; dependency review also checks proposed dependency changes on pull requests |
+| Dependency pinning | `Directory.Build.props`, `packages.lock.json`, npm lockfiles, `python/requirements-dev.txt`, `java/pom.xml` | NuGet, npm and Python development dependencies are locked; Java direct dependencies and build plugins use exact versions |
 | Automated dependency updates | `.github/dependabot.yml` | GitHub Actions, NuGet, npm, Maven and pip, weekly |
-| 100% coverage gate | `.github/workflows/ci.yml`, `.github/workflows/python-ci.yml` | C# enforces 100% line/branch/method; Python enforces 100% coverage with branch measurement enabled. Java and Node have no coverage gate |
+| Coverage gates | `.github/workflows/ci.yml`, `.github/workflows/java-ci.yml`, `.github/workflows/node-ci.yml`, `.github/workflows/python-ci.yml` | C# enforces 100% line/branch/method; Python enforces 100% with branch measurement; Java enforces 99% lines and 80% branches; Node enforces 98% lines, 95% branches and 97% functions |
 | SBOM per release | `.github/workflows/release.yml` | SPDX document attached to the workflow run |
 | Build provenance attestation | `.github/workflows/release.yml` | signed SLSA provenance for the .NET, Java and Python artifacts |
 | npm provenance | `.github/workflows/release.yml` | `npm publish --provenance`, visible on the npm package page |
