@@ -1,21 +1,47 @@
 """ChainBuilder implementation for MessageFlow."""
 
+import asyncio
 import inspect
 import time
-from collections.abc import Awaitable
-from typing import Callable, Generic, Optional, TypeVar, Union
+from collections.abc import Awaitable, Iterable, Sequence
+from typing import Callable, Generic, NamedTuple, Optional, TypeVar, Union
 
-from ._cancellation import CancellationToken
+from ._cancellation import CancellationToken, CancellationTokenSource
 from ._chain import Chain
-from ._diagnostics import ChainLogger, ChainLogLevel, ChainTracer
-from ._errors import UnhandledRequestError
+from ._diagnostics import ChainLogger, ChainLogLevel, ChainMetrics, ChainTracer
+from ._errors import (
+    ChainTimeoutError,
+    RequestValidationError,
+    UnhandledRequestError,
+    ValidationError,
+)
 from ._handlers import Handler, NextHandler
+from ._introspection import ChainNode, ChainNodeKind
+from ._resilience import CircuitBreaker, RetryOptions
 
 T = TypeVar("T")
 R = TypeVar("R")
 
-# Composer: function that takes a terminal NextHandler and returns a composed NextHandler
-Composer = Callable[[NextHandler[T, R]], NextHandler[T, R]]
+# Observer: receives the name of the handler that produced each response
+Observer = Callable[[str], None]
+
+# Composer: function that takes a terminal NextHandler, and an Observer or None when the pipeline is
+# not observed, and returns a composed NextHandler
+Composer = Callable[..., NextHandler[T, R]]
+
+# Validator: returns the errors of the request, or an empty sequence when it is valid
+Validator = Callable[[T, CancellationToken], Awaitable[Sequence[ValidationError]]]
+
+# UnhandledSink: observes a request no handler accepted
+UnhandledSink = Callable[[T, CancellationToken], Awaitable[None]]
+
+
+class _Step(NamedTuple):
+    """A configured step of a builder."""
+
+    node: ChainNode
+    compose: Composer
+    observer: Optional[Observer] = None
 
 
 class ComposedChain(Chain[T, R]):
@@ -28,17 +54,36 @@ class ComposedChain(Chain[T, R]):
         R: The type of the response produced by the chain.
     """
 
-    def __init__(self, composer: Composer[T, R], handler_count: int) -> None:
+    def __init__(
+        self,
+        composer: Composer[T, R],
+        handler_count: int,
+        description: Optional[ChainNode] = None,
+        unhandled_sink: Optional[UnhandledSink[T]] = None,
+    ) -> None:
         """
         Create a composed chain.
 
         Args:
             composer: The open composition turning the terminal step into the executable pipeline.
             handler_count: The number of handlers in the chain.
+            description: The composition of the chain.
+            unhandled_sink: Observes the requests no handler accepted.
         """
         self._composer = composer
         self._count = handler_count
+        self._description = description or ChainNode("chain", ChainNodeKind.CHAIN)
+        self._unhandled_sink = unhandled_sink
         self._pipeline = composer(self._unhandled)
+
+    def describe(self) -> ChainNode:
+        """
+        Describe the handlers, branches and merged chains of this chain.
+
+        Returns:
+            The composition of the chain.
+        """
+        return self._description
 
     def composer(self) -> Composer[T, R]:
         """
@@ -85,9 +130,10 @@ class ComposedChain(Chain[T, R]):
             cancellation_token = CancellationToken.none()
         return await self._pipeline(request, cancellation_token)
 
-    @staticmethod
-    async def _unhandled(request: T, cancellation_token: CancellationToken) -> R:
+    async def _unhandled(self, request: T, cancellation_token: CancellationToken) -> R:
         """Terminal handler that raises UnhandledRequestError."""
+        if self._unhandled_sink is not None:
+            await self._unhandled_sink(request, cancellation_token)
         raise UnhandledRequestError()
 
 
@@ -102,8 +148,9 @@ class ChainBuilder(Generic[T, R]):
 
     def __init__(self) -> None:
         """Create a new, empty chain builder."""
-        self._steps: list[Composer[T, R]] = []
+        self._steps: list[_Step] = []
         self._fallback: Optional[NextHandler[T, R]] = None
+        self._unhandled_sink: Optional[UnhandledSink[T]] = None
 
     def use(
         self,
@@ -113,6 +160,7 @@ class ChainBuilder(Generic[T, R]):
             "ChainBuilder[T, R]",
             Chain[T, R],
         ],
+        name: Optional[str] = None,
     ) -> "ChainBuilder[T, R]":
         """
         Append a handler to the end of the chain.
@@ -122,6 +170,8 @@ class ChainBuilder(Generic[T, R]):
 
         Args:
             handler: The handler, builder, or chain to append.
+            name: The name identifying the handler in describe() and in the metrics; defaults to
+                the name of its class or function. Merged builders and chains are not renamed.
 
         Returns:
             The same builder instance, for chaining.
@@ -134,35 +184,26 @@ class ChainBuilder(Generic[T, R]):
 
         # Check if it's another ChainBuilder
         if isinstance(handler, ChainBuilder):
-            self._steps.append(handler._create_composer())
+            self._steps.append(_Step(handler._describe(), handler._create_composer()))
             return self
 
         # Check if it's a Chain
         if isinstance(handler, Chain):
             if isinstance(handler, ComposedChain):
-                self._steps.append(handler.composer())
-            else:
-                # Custom Chain implementation - execute as-is and terminate
-                def custom_chain_composer(ignored_next: NextHandler[T, R]) -> NextHandler[T, R]:
-                    async def wrapper(request: T, token: CancellationToken) -> R:
-                        return await handler.execute(request, token)
+                self._steps.append(_Step(handler.describe(), handler.composer()))
+                return self
 
-                    return wrapper
+            # Custom Chain implementation - execute as-is and terminate
+            async def external_chain(
+                request: T, ignored_next: NextHandler[T, R], token: CancellationToken
+            ) -> R:
+                return await handler.execute(request, token)
 
-                self._steps.append(custom_chain_composer)
-            return self
+            return self._add(name or type(handler).__name__, ChainNodeKind.EXTERNAL, external_chain)
 
         # Check if it's a Handler instance
         if isinstance(handler, Handler):
-
-            def handler_composer(next_handler: NextHandler[T, R]) -> NextHandler[T, R]:
-                async def wrapper(request: T, token: CancellationToken) -> R:
-                    return await handler.handle(request, next_handler, token)
-
-                return wrapper
-
-            self._steps.append(handler_composer)
-            return self
+            return self._add(name or type(handler).__name__, ChainNodeKind.HANDLER, handler.handle)
 
         # Check if it's a callable
         if callable(handler):
@@ -175,14 +216,8 @@ class ChainBuilder(Generic[T, R]):
                     "handler must be an async callable (request, next_handler, cancellation_token)"
                 )
 
-            def callable_composer(next_handler: NextHandler[T, R]) -> NextHandler[T, R]:
-                async def wrapper(request: T, token: CancellationToken) -> R:
-                    return await handler(request, next_handler, token)
-
-                return wrapper
-
-            self._steps.append(callable_composer)
-            return self
+            default_name = getattr(handler, "__name__", type(handler).__name__)
+            return self._add(name or default_name, ChainNodeKind.HANDLER, handler)
 
         raise TypeError("handler must be a Handler, callable, ChainBuilder, or Chain")
 
@@ -190,6 +225,7 @@ class ChainBuilder(Generic[T, R]):
         self,
         predicate: Callable[[T], bool],
         handler: NextHandler[T, R],
+        name: str = "when",
     ) -> "ChainBuilder[T, R]":
         """
         Append a handler that only runs when predicate matches the request.
@@ -199,6 +235,7 @@ class ChainBuilder(Generic[T, R]):
         Args:
             predicate: Decides whether the handler is responsible for the request.
             handler: Produces the response for accepted requests.
+            name: The name identifying the handler in describe() and in the metrics.
 
         Returns:
             The same builder instance, for chaining.
@@ -221,12 +258,13 @@ class ChainBuilder(Generic[T, R]):
             else:
                 return await next_handler(request, cancellation_token)
 
-        return self.use(conditional_handler)
+        return self.use(conditional_handler, name)
 
     def use_branch(
         self,
         predicate: Callable[[T], bool],
         configure: Callable[["ChainBuilder[T, R]"], None],
+        name: str = "branch",
     ) -> "ChainBuilder[T, R]":
         """
         Append a nested sub-chain that only runs when predicate matches the request.
@@ -240,6 +278,7 @@ class ChainBuilder(Generic[T, R]):
         Args:
             predicate: Decides whether the request enters the branch.
             configure: Adds the handlers of the branch to the supplied builder.
+            name: The name identifying the branch in describe().
 
         Returns:
             The same builder instance, for chaining.
@@ -256,8 +295,10 @@ class ChainBuilder(Generic[T, R]):
         configure(branch)
         branch_composer = branch._create_composer()
 
-        def branch_step_composer(next_handler: NextHandler[T, R]) -> NextHandler[T, R]:
-            branch_pipeline = branch_composer(next_handler)
+        def branch_step_composer(
+            next_handler: NextHandler[T, R], observer: Optional[Observer]
+        ) -> NextHandler[T, R]:
+            branch_pipeline = branch_composer(next_handler, observer)
 
             async def wrapper(request: T, token: CancellationToken) -> R:
                 if predicate(request):
@@ -267,7 +308,8 @@ class ChainBuilder(Generic[T, R]):
 
             return wrapper
 
-        self._steps.append(branch_step_composer)
+        node = branch._describe(name, ChainNodeKind.BRANCH)
+        self._steps.append(_Step(node, branch_step_composer))
         return self
 
     def use_logging(
@@ -323,7 +365,7 @@ class ChainBuilder(Generic[T, R]):
 
             return response
 
-        return self.use(logging_handler)
+        return self._add("logging", ChainNodeKind.MIDDLEWARE, logging_handler)
 
     def use_tracing(
         self,
@@ -377,7 +419,244 @@ class ChainBuilder(Generic[T, R]):
             finally:
                 span.close()
 
-        return self.use(tracing_handler)
+        return self._add("tracing", ChainNodeKind.MIDDLEWARE, tracing_handler)
+
+    def use_metrics(
+        self, metrics: ChainMetrics, chain_name: str = "MessageFlow"
+    ) -> "ChainBuilder[T, R]":
+        """
+        Append a middleware that records the metrics of the remainder of the chain.
+
+        Every request is recorded with its outcome and duration, and every response with the name of
+        the handler that produced it. The request itself is never recorded.
+
+        Args:
+            metrics: Receives the measurements.
+            chain_name: The name identifying the chain.
+
+        Returns:
+            The same builder instance, for chaining.
+
+        Raises:
+            TypeError: Any argument is None.
+        """
+        if metrics is None:
+            raise TypeError("metrics must not be None")
+        if chain_name is None:
+            raise TypeError("chain_name must not be None")
+
+        async def metrics_handler(
+            request: T,
+            next_handler: NextHandler[T, R],
+            cancellation_token: CancellationToken,
+        ) -> R:
+            timestamp = time.perf_counter()
+            outcome = "completed"
+
+            try:
+                return await next_handler(request, cancellation_token)
+            except UnhandledRequestError:
+                outcome = "unhandled"
+                raise
+            except asyncio.CancelledError:
+                outcome = "cancelled"
+                raise
+            except BaseException:
+                outcome = "failed"
+                raise
+            finally:
+                metrics.record_request(chain_name, outcome, time.perf_counter() - timestamp)
+
+        return self._add(
+            "metrics",
+            ChainNodeKind.MIDDLEWARE,
+            metrics_handler,
+            lambda handler_name: metrics.record_handled(chain_name, handler_name),
+        )
+
+    def use_validation(
+        self,
+        validators: Iterable[Validator[T]],
+        on_invalid: Optional[Callable[[T, Sequence[ValidationError]], R]] = None,
+    ) -> "ChainBuilder[T, R]":
+        """
+        Append a middleware that stops invalid requests before the remainder of the chain.
+
+        Every validator runs, in order, and their errors are aggregated.
+
+        Args:
+            validators: Async callables (request, cancellation_token) returning the errors of the
+                request, empty when it is valid.
+            on_invalid: Creates the response of an invalid request from its errors. Without it, the
+                chain raises RequestValidationError.
+
+        Returns:
+            The same builder instance, for chaining.
+
+        Raises:
+            TypeError: validators is None or contains something that is not callable.
+        """
+        if validators is None:
+            raise TypeError("validators must not be None")
+        snapshot = tuple(validators)
+        if not all(callable(validator) for validator in snapshot):
+            raise TypeError("validators must be async callables (request, cancellation_token)")
+
+        async def validation_handler(
+            request: T,
+            next_handler: NextHandler[T, R],
+            cancellation_token: CancellationToken,
+        ) -> R:
+            errors: list[ValidationError] = []
+            for validator in snapshot:
+                errors.extend(await validator(request, cancellation_token))
+
+            if not errors:
+                return await next_handler(request, cancellation_token)
+            if on_invalid is None:
+                raise RequestValidationError(errors)
+            return on_invalid(request, errors)
+
+        return self._add("validation", ChainNodeKind.MIDDLEWARE, validation_handler)
+
+    def use_timeout(self, timeout: float) -> "ChainBuilder[T, R]":
+        """
+        Append a middleware that raises ChainTimeoutError when the remainder takes too long.
+
+        When the timeout elapses the token received by the remainder of the chain is cancelled and
+        so is the task executing it. A handler that suppresses the cancellation is abandoned, and a
+        handler that blocks the event loop cannot be timed out. Register the retry before the
+        timeout to limit each attempt, or after it to limit all the attempts together.
+
+        Args:
+            timeout: The time the remainder of the chain has to complete, in seconds.
+
+        Returns:
+            The same builder instance, for chaining.
+
+        Raises:
+            ValueError: timeout is not positive.
+        """
+        if not timeout > 0:
+            raise ValueError("timeout must be positive")
+
+        async def timeout_handler(
+            request: T,
+            next_handler: NextHandler[T, R],
+            cancellation_token: CancellationToken,
+        ) -> R:
+            source = CancellationTokenSource(cancellation_token)
+            task = asyncio.ensure_future(next_handler(request, source.token()))
+
+            try:
+                completed, _ = await asyncio.wait({task}, timeout=timeout)
+                if completed:
+                    return task.result()
+                raise ChainTimeoutError(timeout)
+            finally:
+                if not task.done():
+                    source.cancel()
+                    task.cancel()
+                    task.add_done_callback(_retrieve_exception)
+
+        return self._add("timeout", ChainNodeKind.MIDDLEWARE, timeout_handler)
+
+    def use_retry(self, options: Optional[RetryOptions] = None) -> "ChainBuilder[T, R]":
+        """
+        Append a middleware that executes the remainder of the chain again when it fails.
+
+        The last failure is raised unchanged. Nothing is retried once the token is cancelled; a
+        token cancelled during a delay is noticed when the delay ends, while cancelling the task
+        interrupts it. The handlers after the middleware can run several times for one request, so
+        they must be idempotent.
+
+        Args:
+            options: The options; defaults to three attempts.
+
+        Returns:
+            The same builder instance, for chaining.
+        """
+        retry = options or RetryOptions()
+
+        async def retry_handler(
+            request: T,
+            next_handler: NextHandler[T, R],
+            cancellation_token: CancellationToken,
+        ) -> R:
+            attempt = 1
+            while True:
+                try:
+                    return await next_handler(request, cancellation_token)
+                except Exception as exception:
+                    if (
+                        attempt >= retry.max_attempts
+                        or cancellation_token.is_cancellation_requested()
+                        or not retry.should_retry(exception)
+                    ):
+                        raise
+
+                await asyncio.sleep(retry.get_delay(attempt))
+                cancellation_token.throw_if_cancellation_requested()
+                attempt += 1
+
+        return self._add("retry", ChainNodeKind.MIDDLEWARE, retry_handler)
+
+    def use_circuit_breaker(self, circuit_breaker: CircuitBreaker) -> "ChainBuilder[T, R]":
+        """
+        Append a middleware that raises CircuitOpenError while circuit_breaker is open.
+
+        Args:
+            circuit_breaker: The breaker, shared by every chain calling the same dependency.
+
+        Returns:
+            The same builder instance, for chaining.
+
+        Raises:
+            TypeError: circuit_breaker is None.
+        """
+        if circuit_breaker is None:
+            raise TypeError("circuit_breaker must not be None")
+
+        async def circuit_breaker_handler(
+            request: T,
+            next_handler: NextHandler[T, R],
+            cancellation_token: CancellationToken,
+        ) -> R:
+            permit = circuit_breaker._enter()
+            try:
+                response = await next_handler(request, cancellation_token)
+            except BaseException as exception:
+                circuit_breaker._exit(permit, exception)
+                raise
+            circuit_breaker._exit(permit, None)
+            return response
+
+        return self._add("circuitBreaker", ChainNodeKind.MIDDLEWARE, circuit_breaker_handler)
+
+    def with_unhandled_sink(self, sink: UnhandledSink[T]) -> "ChainBuilder[T, R]":
+        """
+        Set the sink observing every request no handler accepted, for example a dead-letter queue.
+
+        The sink runs before the fallback, or before UnhandledRequestError is raised when there is
+        none, and does not change the outcome. An exception raised by the sink propagates, so a
+        request is never dropped silently. When the chain is merged into another one without a
+        fallback of its own, its unhandled requests flow to the parent chain and are therefore
+        reported to the sink of the parent instead.
+
+        Args:
+            sink: Async callable (request, cancellation_token) observing the request.
+
+        Returns:
+            The same builder instance, for chaining.
+
+        Raises:
+            TypeError: sink is None.
+        """
+        if sink is None:
+            raise TypeError("sink must not be None")
+
+        self._unhandled_sink = sink
+        return self
 
     def with_fallback(self, fallback: NextHandler[T, R]) -> "ChainBuilder[T, R]":
         """
@@ -407,7 +686,39 @@ class ChainBuilder(Generic[T, R]):
         Returns:
             The composed chain.
         """
-        return ComposedChain(self._create_composer(), len(self._steps))
+        return ComposedChain(
+            self._create_composer(), len(self._steps), self._describe(), self._unhandled_sink
+        )
+
+    def _add(
+        self,
+        name: str,
+        kind: ChainNodeKind,
+        handler: Callable[[T, NextHandler[T, R], CancellationToken], Awaitable[R]],
+        handler_observer: Optional[Observer] = None,
+    ) -> "ChainBuilder[T, R]":
+        """Append a step; handler_observer observes the steps registered after it."""
+
+        def composer(
+            next_handler: NextHandler[T, R], observer: Optional[Observer]
+        ) -> NextHandler[T, R]:
+            if observer is not None:
+                return _observe(name, handler, next_handler, observer)
+
+            async def wrapper(request: T, token: CancellationToken) -> R:
+                return await handler(request, next_handler, token)
+
+            return wrapper
+
+        self._steps.append(_Step(ChainNode(name, kind), composer, handler_observer))
+        return self
+
+    def _describe(
+        self, name: str = "chain", kind: ChainNodeKind = ChainNodeKind.CHAIN
+    ) -> ChainNode:
+        """Describe the configured steps."""
+        children = tuple(step.node for step in self._steps)
+        return ChainNode(name, kind, self._fallback is not None, children)
 
     def _create_composer(self) -> Composer[T, R]:
         """
@@ -418,14 +729,26 @@ class ChainBuilder(Generic[T, R]):
         """
         # Snapshot the current state
         snapshot = list(self._steps)
-        snapshot_fallback = self._fallback
+        fallback = self._fallback
+        unhandled_sink = self._unhandled_sink
 
-        def composer(terminal: NextHandler[T, R]) -> NextHandler[T, R]:
-            pipeline = snapshot_fallback if snapshot_fallback is not None else terminal
+        def composer(
+            terminal: NextHandler[T, R], observer: Optional[Observer] = None
+        ) -> NextHandler[T, R]:
+            # An observer only sees the steps registered after it, so the observers accumulate from
+            # the first step to the last one before composing in the opposite direction.
+            observers = []
+            for step in snapshot:
+                observers.append(observer)
+                observer = _combine(observer, step.observer)
+
+            pipeline = terminal
+            if fallback is not None:
+                pipeline = _compose_fallback(fallback, unhandled_sink, observer)
 
             # Apply steps in reverse order
-            for step in reversed(snapshot):
-                pipeline = step(pipeline)
+            for step, step_observer in zip(reversed(snapshot), reversed(observers)):
+                pipeline = step.compose(pipeline, step_observer)
 
             return pipeline
 
@@ -446,6 +769,68 @@ class ChainBuilder(Generic[T, R]):
                 f"Chain {chain_name} failed after {elapsed_ms:.3f} ms.",
                 error,
             )
+
+
+def _combine(first: Optional[Observer], second: Optional[Observer]) -> Optional[Observer]:
+    """Combine two optional observers."""
+    if first is None or second is None:
+        return first or second
+
+    def combined(name: str) -> None:
+        first(name)
+        second(name)
+
+    return combined
+
+
+def _compose_fallback(
+    fallback: NextHandler[T, R],
+    unhandled_sink: Optional[UnhandledSink[T]],
+    observer: Optional[Observer],
+) -> NextHandler[T, R]:
+    """Report the requests reaching the fallback to the sink and to the observer."""
+    if unhandled_sink is None and observer is None:
+        return fallback
+
+    async def wrapper(request: T, token: CancellationToken) -> R:
+        if unhandled_sink is not None:
+            await unhandled_sink(request, token)
+        response = await fallback(request, token)
+        if observer is not None:
+            observer("fallback")
+        return response
+
+    return wrapper
+
+
+def _observe(
+    name: str,
+    handler: Callable[[T, NextHandler[T, R], CancellationToken], Awaitable[R]],
+    next_handler: NextHandler[T, R],
+    observer: Observer,
+) -> NextHandler[T, R]:
+    """Report the handler as the one that produced the response unless it delegated."""
+
+    async def wrapper(request: T, token: CancellationToken) -> R:
+        delegated = False
+
+        def tracked_next(next_request: T, next_token: CancellationToken) -> Awaitable[R]:
+            nonlocal delegated
+            delegated = True
+            return next_handler(next_request, next_token)
+
+        response = await handler(request, tracked_next, token)
+        if not delegated:
+            observer(name)
+        return response
+
+    return wrapper
+
+
+def _retrieve_exception(task: "asyncio.Future[R]") -> None:
+    """Mark the exception of an abandoned task as retrieved, so asyncio does not log it."""
+    if not task.cancelled():
+        task.exception()
 
 
 # Export a convenience factory function

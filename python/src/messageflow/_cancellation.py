@@ -13,14 +13,20 @@ class CancellationToken:
 
     _NONE: Optional["CancellationToken"] = None
 
-    def __init__(self, cancelled: Optional[list[bool]] = None) -> None:
+    def __init__(
+        self,
+        cancelled: Optional[list[bool]] = None,
+        parent: Optional["CancellationToken"] = None,
+    ) -> None:
         """
         Create a cancellation token.
 
         Args:
             cancelled: A mutable flag (list with one bool) indicating cancellation state.
+            parent: A token whose cancellation also cancels this one.
         """
         self._cancelled = cancelled
+        self._parent = parent
 
     @classmethod
     def none(cls) -> "CancellationToken":
@@ -41,7 +47,9 @@ class CancellationToken:
         Returns:
             True when the source of this token was cancelled.
         """
-        return self._cancelled is not None and self._cancelled[0]
+        if self._cancelled is not None and self._cancelled[0]:
+            return True
+        return self._parent is not None and self._parent.is_cancellation_requested()
 
     def throw_if_cancellation_requested(self) -> None:
         """
@@ -57,10 +65,15 @@ class CancellationToken:
 class CancellationTokenSource:
     """Creates CancellationToken instances and signals their cancellation."""
 
-    def __init__(self) -> None:
-        """Create a new cancellation token source."""
+    def __init__(self, parent: Optional[CancellationToken] = None) -> None:
+        """
+        Create a new cancellation token source.
+
+        Args:
+            parent: A token whose cancellation also cancels the token of this source.
+        """
         self._cancelled = [False]
-        self._token = CancellationToken(self._cancelled)
+        self._token = CancellationToken(self._cancelled, parent)
 
     def token(self) -> CancellationToken:
         """

@@ -98,6 +98,36 @@ class ChainTracer(ABC):
         """
 
 
+class ChainMetrics(ABC):
+    """
+    Receives the measurements of the metrics middleware.
+
+    The interface is intentionally minimal so the library stays dependency-free: an adapter over
+    OpenTelemetry, or over any other metrics framework, is a few lines of code.
+    """
+
+    @abstractmethod
+    def record_request(self, chain_name: str, outcome: str, duration: float) -> None:
+        """
+        Record a request that went through the chain.
+
+        Args:
+            chain_name: The name of the chain.
+            outcome: One of "completed", "unhandled", "cancelled" and "failed".
+            duration: The duration of the request, in seconds.
+        """
+
+    @abstractmethod
+    def record_handled(self, chain_name: str, handler_name: str) -> None:
+        """
+        Record the handler that produced a response without delegating to the next one.
+
+        Args:
+            chain_name: The name of the chain.
+            handler_name: The name of the handler, or "fallback".
+        """
+
+
 class ChainDiagnostics:
     """
     The diagnostic primitives the library exposes to tracing infrastructure
