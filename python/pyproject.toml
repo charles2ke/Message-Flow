@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools==82.0.1", "wheel==0.48.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -30,14 +30,6 @@ requires-python = ">=3.9"
 Homepage = "https://github.com/charles2ke/Message-Flow"
 Repository = "https://github.com/charles2ke/Message-Flow"
 Documentation = "https://charles2ke.github.io/Message-Flow/"
-
-[project.optional-dependencies]
-dev = [
-    "pytest>=7.0",
-    "pytest-cov>=4.0",
-    "coverage[toml]>=7.0",
-    "ruff>=0.1.0",
-]
 
 [tool.setuptools]
 package-dir = {"" = "src"}

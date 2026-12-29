@@ -50,7 +50,7 @@ dotnet test tests/MessageFlow.Tests/MessageFlow.Tests.csproj \
 (cd java && mvn verify && mvn javadoc:javadoc)
 
 # Python
-(cd python && pip install -e ".[dev]" && ruff check src tests && ruff format --check src tests && pytest --cov=messageflow --cov-fail-under=100)
+(cd python && pip install --require-hashes -r requirements-dev.txt && pip install --no-build-isolation -e . && ruff check src tests && ruff format --check src tests && pytest --cov=messageflow --cov-fail-under=100)
 
 # Node
 (cd node && npm ci && npm run typecheck && npm test)
@@ -60,6 +60,23 @@ dotnet test tests/MessageFlow.Tests/MessageFlow.Tests.csproj \
 ```
 
 Comma-separated MSBuild `-p` values must be escaped as `%2c` in a shell, as above.
+
+NuGet lock files are updated by `dotnet restore MessageFlow.slnx` and CI verifies them with
+`--locked-mode`. To update Python development dependencies, change `requirements-dev.in` and
+regenerate the universal lock with uv 0.14.0. Keep the Python 3.9 lower bound and
+unconditionally pinned cross-platform dependencies so the lock covers Python 3.9+ and Windows:
+
+```bash
+cd python
+pip install uv==0.14.0
+uv pip compile --universal --python-version 3.9 --generate-hashes --no-strip-extras \
+  --no-header --no-emit-index-url --no-emit-build-options \
+  --output-file requirements-dev.txt requirements-dev.in
+```
+
+Python 3.9 uses pytest 8.4.2, which is affected by GHSA-6w46-j5rx-g56g; the patched
+pytest 9.0.3 requires Python 3.10 or later. Run Python 3.9 tests only in isolated environments
+without untrusted local users, and use Python 3.10+ where possible.
 
 If you added or changed a public C# type, regenerate the README API table:
 

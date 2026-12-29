@@ -347,8 +347,10 @@ The Python port is installed in editable mode and tested with pytest, gated at 1
 
 ```bash
 cd python
-pip install -e ".[dev]"
+pip install --require-hashes -r requirements-dev.txt
+pip install --no-build-isolation -e .
 ruff check src tests
+ruff format --check src tests
 pytest --cov=messageflow --cov-report=term-missing --cov-fail-under=100
 ```
 

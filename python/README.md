@@ -152,7 +152,8 @@ or OpenTelemetry are a few lines of code. The logging middleware never writes th
 
 ```bash
 cd python
-pip install -e ".[dev]"
+pip install --require-hashes -r requirements-dev.txt
+pip install --no-build-isolation -e .
 pytest --cov=messageflow --cov-report=term-missing --cov-fail-under=100
 ```
 
