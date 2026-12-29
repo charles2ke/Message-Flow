@@ -1,7 +1,19 @@
 import { CancellationToken } from './CancellationToken.js';
 import type { Chain } from './Chain.js';
+import type { ChainComposer } from './ChainComposer.js';
+import type { ChainNode } from './ChainNode.js';
 import type { NextHandler } from './NextHandler.js';
 import { UnhandledRequestError } from './UnhandledRequestError.js';
+
+/**
+ * Observes a request no handler accepted, for example to store it in a dead-letter queue.
+ *
+ * @typeParam TRequest - the type of the request flowing through the chain
+ */
+export type UnhandledSink<TRequest> = (
+  request: TRequest,
+  cancellationToken: CancellationToken
+) => Promise<void>;
 
 /**
  * Default {@link Chain} implementation. The handler pipeline is composed once, at build time, so
@@ -13,22 +25,31 @@ import { UnhandledRequestError } from './UnhandledRequestError.js';
 export class ComposedChain<TRequest, TResponse>
   implements Chain<TRequest, TResponse>
 {
-  private readonly _composer: (
-    terminal: NextHandler<TRequest, TResponse>
-  ) => NextHandler<TRequest, TResponse>;
+  private readonly _composer: ChainComposer<TRequest, TResponse>;
   private readonly pipeline: NextHandler<TRequest, TResponse>;
   readonly count: number;
 
   /** @internal */
+  readonly description: ChainNode;
+
+  /** @internal */
   constructor(
-    composer: (
-      terminal: NextHandler<TRequest, TResponse>
-    ) => NextHandler<TRequest, TResponse>,
-    count: number
+    composer: ChainComposer<TRequest, TResponse>,
+    count: number,
+    description: ChainNode,
+    unhandledSink: UnhandledSink<TRequest> | null = null
   ) {
     this._composer = composer;
     this.count = count;
-    this.pipeline = composer(ComposedChain.unhandled);
+    this.description = description;
+    this.pipeline = composer(
+      unhandledSink === null
+        ? ComposedChain.unhandled
+        : async (request, cancellationToken) => {
+            await unhandledSink(request, cancellationToken);
+            throw new UnhandledRequestError();
+          }
+    );
   }
 
   /**
@@ -39,9 +60,7 @@ export class ComposedChain<TRequest, TResponse>
    * @internal
    * @returns the open composition of the chain
    */
-  composer(): (
-    terminal: NextHandler<TRequest, TResponse>
-  ) => NextHandler<TRequest, TResponse> {
+  composer(): ChainComposer<TRequest, TResponse> {
     return this._composer;
   }
 

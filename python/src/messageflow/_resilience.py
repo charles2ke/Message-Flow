@@ -63,6 +63,8 @@ class RetryOptions:
         """
         if attempt < 1:
             raise ValueError("attempt must be at least 1")
+        if self.base_delay == 0:
+            return 0.0
 
         try:
             delay = min(self.base_delay * self.backoff_factor ** (attempt - 1), self.max_delay)

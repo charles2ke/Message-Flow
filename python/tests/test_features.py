@@ -268,6 +268,7 @@ class TestRetry:
         with pytest.raises(ValueError):
             RetryOptions().get_delay(0)
         assert RetryOptions(jitter=0).get_delay(5000) == 30
+        assert RetryOptions(base_delay=0).get_delay(5000) == 0
 
 
 class TestCircuitBreaker:

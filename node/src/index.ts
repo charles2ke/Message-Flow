@@ -18,14 +18,45 @@ export function createChain<TRequest, TResponse>(): ChainBuilder<
 export { CancellationToken } from './CancellationToken.js';
 export { CancellationTokenSource } from './CancellationTokenSource.js';
 export type { Chain } from './Chain.js';
-export { ChainBuilder } from './ChainBuilder.js';
+export { ChainBuilder, type Validator } from './ChainBuilder.js';
+export {
+  ChainTimeoutError,
+  CircuitOpenError,
+  DuplicateHandlerError,
+  RequestValidationError,
+  type ValidationError,
+} from './ChainErrors.js';
 export { ChainDiagnostics } from './ChainDiagnostics.js';
 export { ChainLogLevel } from './ChainLogLevel.js';
 export type { ChainLogger } from './ChainLogger.js';
+export type { ChainMetrics, ChainOutcome } from './ChainMetrics.js';
+export {
+  describeChain,
+  toMermaid,
+  type ChainNode,
+  type ChainNodeKind,
+} from './ChainNode.js';
 export type { ChainSpan } from './ChainSpan.js';
 export type { ChainTracer } from './ChainTracer.js';
-export { ComposedChain } from './ComposedChain.js';
+export { CircuitBreaker, type CircuitState } from './CircuitBreaker.js';
+export { ComposedChain, type UnhandledSink } from './ComposedChain.js';
 export type { Handler } from './Handler.js';
 export { HandlerBase } from './HandlerBase.js';
+export {
+  defineHandler,
+  HandlerRegistry,
+  type HandlerDefinition,
+  type HandlerRegistration,
+  type HandlerResolver,
+  type HandlerType,
+  type RegisteredHandler,
+} from './HandlerRegistry.js';
 export type { NextHandler } from './NextHandler.js';
+export {
+  NotificationPublisher,
+  type NotificationHandler,
+  type PublishStrategy,
+} from './NotificationPublisher.js';
+export { RetryOptions } from './RetryOptions.js';
+export { streamChain } from './streamChain.js';
 export { UnhandledRequestError } from './UnhandledRequestError.js';
