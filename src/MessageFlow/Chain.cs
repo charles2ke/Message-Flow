@@ -11,12 +11,23 @@ public sealed class Chain<TRequest, TResponse> : IChain<TRequest, TResponse>
     private readonly NextHandler<TRequest, TResponse> _pipeline;
 
     internal Chain(
-        Func<NextHandler<TRequest, TResponse>, NextHandler<TRequest, TResponse>> composer,
-        int count)
+        ChainComposer<TRequest, TResponse> composer,
+        int count,
+        ChainNode description,
+        Func<TRequest, CancellationToken, ValueTask>? unhandledSink)
     {
         Composer = composer;
         Count = count;
-        _pipeline = composer(static (_, _) => throw new UnhandledRequestException());
+        Description = description;
+        _pipeline = composer(
+            unhandledSink is null
+                ? static (_, _) => throw new UnhandledRequestException()
+                : async (request, cancellationToken) =>
+                {
+                    await unhandledSink(request, cancellationToken).ConfigureAwait(false);
+                    throw new UnhandledRequestException();
+                },
+            null);
     }
 
     /// <summary>
@@ -24,7 +35,10 @@ public sealed class Chain<TRequest, TResponse> : IChain<TRequest, TResponse>
     /// chain accepted the request into the executable pipeline. It allows the chain to be merged
     /// into another chain without re-running its builder.
     /// </summary>
-    internal Func<NextHandler<TRequest, TResponse>, NextHandler<TRequest, TResponse>> Composer { get; }
+    internal ChainComposer<TRequest, TResponse> Composer { get; }
+
+    /// <summary>Gets the composition of the chain.</summary>
+    internal ChainNode Description { get; }
 
     /// <inheritdoc />
     public int Count { get; }

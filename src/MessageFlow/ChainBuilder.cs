@@ -7,8 +7,9 @@ namespace MessageFlow;
 /// <typeparam name="TResponse">The type of the response produced by the chain.</typeparam>
 public sealed class ChainBuilder<TRequest, TResponse>
 {
-    private readonly List<Func<NextHandler<TRequest, TResponse>, NextHandler<TRequest, TResponse>>> _steps = [];
+    private readonly List<Step> _steps = [];
     private NextHandler<TRequest, TResponse>? _fallback;
+    private Func<TRequest, CancellationToken, ValueTask>? _unhandledSink;
 
     /// <summary>
     /// Appends a handler to the end of the chain.
@@ -20,8 +21,24 @@ public sealed class ChainBuilder<TRequest, TResponse>
     {
         ArgumentNullException.ThrowIfNull(handler);
 
-        _steps.Add(nextHandler => (request, cancellationToken) => handler.HandleAsync(request, nextHandler, cancellationToken));
-        return this;
+        return AddHandler(handler.GetType().Name, ChainNodeKind.Handler, handler);
+    }
+
+    /// <summary>
+    /// Appends a named handler to the end of the chain. The name identifies the handler in
+    /// <see cref="ChainIntrospectionExtensions.Describe{TRequest, TResponse}"/> and in the metrics.
+    /// </summary>
+    /// <param name="name">The name of the handler.</param>
+    /// <param name="handler">The handler to append.</param>
+    /// <returns>The same builder instance, for chaining.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="name"/> is empty.</exception>
+    public ChainBuilder<TRequest, TResponse> Use(string name, IHandler<TRequest, TResponse> handler)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(handler);
+
+        return AddHandler(name, ChainNodeKind.Handler, handler);
     }
 
     /// <summary>
@@ -37,7 +54,25 @@ public sealed class ChainBuilder<TRequest, TResponse>
     {
         ArgumentNullException.ThrowIfNull(handler);
 
-        return Use(new DelegateHandler(handler));
+        return AddHandler("inline", ChainNodeKind.Handler, new DelegateHandler(handler));
+    }
+
+    /// <summary>
+    /// Appends a named inline handler to the end of the chain.
+    /// </summary>
+    /// <param name="name">The name of the handler.</param>
+    /// <param name="handler">The handler implementation.</param>
+    /// <returns>The same builder instance, for chaining.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="name"/> is empty.</exception>
+    public ChainBuilder<TRequest, TResponse> Use(
+        string name,
+        Func<TRequest, NextHandler<TRequest, TResponse>, CancellationToken, ValueTask<TResponse>> handler)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(handler);
+
+        return AddHandler(name, ChainNodeKind.Handler, new DelegateHandler(handler));
     }
 
     /// <summary>
@@ -60,7 +95,7 @@ public sealed class ChainBuilder<TRequest, TResponse>
     {
         ArgumentNullException.ThrowIfNull(other);
 
-        _steps.Add(other.CreateComposer());
+        _steps.Add(new Step(other.Describe(), other.CreateComposer()));
         return this;
     }
 
@@ -86,14 +121,14 @@ public sealed class ChainBuilder<TRequest, TResponse>
 
         if (chain is Chain<TRequest, TResponse> composed)
         {
-            _steps.Add(composed.Composer);
-        }
-        else
-        {
-            _steps.Add(_ => chain.ExecuteAsync);
+            _steps.Add(new Step(composed.Description, composed.Composer));
+            return this;
         }
 
-        return this;
+        return AddHandler(
+            chain.GetType().Name,
+            ChainNodeKind.External,
+            new DelegateHandler((request, _, cancellationToken) => chain.ExecuteAsync(request, cancellationToken)));
     }
 
     /// <summary>
@@ -109,11 +144,27 @@ public sealed class ChainBuilder<TRequest, TResponse>
     public ChainBuilder<TRequest, TResponse> UseWhen(
         Func<TRequest, bool> predicate,
         Func<TRequest, CancellationToken, ValueTask<TResponse>> handler)
+        => UseWhen("when", predicate, handler);
+
+    /// <summary>
+    /// Appends a named handler that only runs when <paramref name="predicate"/> matches the request.
+    /// </summary>
+    /// <param name="name">The name of the handler.</param>
+    /// <param name="predicate">Decides whether the handler is responsible for the request.</param>
+    /// <param name="handler">Produces the response for accepted requests.</param>
+    /// <returns>The same builder instance, for chaining.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="name"/> is empty.</exception>
+    public ChainBuilder<TRequest, TResponse> UseWhen(
+        string name,
+        Func<TRequest, bool> predicate,
+        Func<TRequest, CancellationToken, ValueTask<TResponse>> handler)
     {
+        ArgumentException.ThrowIfNullOrEmpty(name);
         ArgumentNullException.ThrowIfNull(predicate);
         ArgumentNullException.ThrowIfNull(handler);
 
-        return Use(new PredicateHandler(predicate, handler));
+        return AddHandler(name, ChainNodeKind.Handler, new PredicateHandler(predicate, handler));
     }
 
     /// <summary>
@@ -137,7 +188,24 @@ public sealed class ChainBuilder<TRequest, TResponse>
     public ChainBuilder<TRequest, TResponse> UseBranch(
         Func<TRequest, bool> predicate,
         Action<ChainBuilder<TRequest, TResponse>> configure)
+        => UseBranch("branch", predicate, configure);
+
+    /// <summary>
+    /// Appends a named nested sub-chain that only runs when <paramref name="predicate"/> matches the
+    /// request. It follows the rules of the unnamed overload.
+    /// </summary>
+    /// <param name="name">The name of the branch.</param>
+    /// <param name="predicate">Decides whether the request enters the branch.</param>
+    /// <param name="configure">Adds the handlers of the branch to the supplied builder.</param>
+    /// <returns>The same builder instance, for chaining.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="name"/> is empty.</exception>
+    public ChainBuilder<TRequest, TResponse> UseBranch(
+        string name,
+        Func<TRequest, bool> predicate,
+        Action<ChainBuilder<TRequest, TResponse>> configure)
     {
+        ArgumentException.ThrowIfNullOrEmpty(name);
         ArgumentNullException.ThrowIfNull(predicate);
         ArgumentNullException.ThrowIfNull(configure);
 
@@ -145,13 +213,13 @@ public sealed class ChainBuilder<TRequest, TResponse>
         configure(branch);
         var branchComposer = branch.CreateComposer();
 
-        _steps.Add(nextHandler =>
+        _steps.Add(new Step(branch.Describe(name, ChainNodeKind.Branch), (nextHandler, observer) =>
         {
-            var branchPipeline = branchComposer(nextHandler);
+            var branchPipeline = branchComposer(nextHandler, observer);
             return (request, cancellationToken) => predicate(request)
                 ? branchPipeline(request, cancellationToken)
                 : nextHandler(request, cancellationToken);
-        });
+        }));
 
         return this;
     }
@@ -175,33 +243,152 @@ public sealed class ChainBuilder<TRequest, TResponse>
     }
 
     /// <summary>
+    /// Sets the sink that observes every request no handler accepted, for example to store it in a
+    /// dead-letter queue.
+    /// </summary>
+    /// <remarks>
+    /// The sink runs before the fallback, or before <see cref="UnhandledRequestException"/> is thrown
+    /// when there is none, and does not change the outcome. An exception thrown by the sink
+    /// propagates to the caller, so a request is never dropped silently. When the chain is merged into
+    /// another one without a fallback of its own, its unhandled requests flow to the parent chain and
+    /// are therefore reported to the sink of the parent instead.
+    /// </remarks>
+    /// <param name="sink">Observes the unhandled request.</param>
+    /// <returns>The same builder instance, for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="sink"/> is <see langword="null"/>.</exception>
+    public ChainBuilder<TRequest, TResponse> WithUnhandledSink(Func<TRequest, CancellationToken, ValueTask> sink)
+    {
+        ArgumentNullException.ThrowIfNull(sink);
+
+        _unhandledSink = sink;
+        return this;
+    }
+
+    /// <summary>
     /// Composes the configured handlers into an immutable chain.
     /// </summary>
     /// <returns>The composed chain.</returns>
-    public IChain<TRequest, TResponse> Build() => new Chain<TRequest, TResponse>(CreateComposer(), _steps.Count);
+    public IChain<TRequest, TResponse> Build()
+        => new Chain<TRequest, TResponse>(CreateComposer(), _steps.Count, Describe(), _unhandledSink);
+
+    /// <summary>Appends one of the built-in middlewares.</summary>
+    /// <param name="name">The name of the middleware.</param>
+    /// <param name="handler">The middleware implementation.</param>
+    /// <param name="observer">
+    /// Receives the name of the handler that produced each response in the remainder of the chain.
+    /// </param>
+    /// <returns>The same builder instance, for chaining.</returns>
+    internal ChainBuilder<TRequest, TResponse> AddMiddleware(
+        string name,
+        Func<TRequest, NextHandler<TRequest, TResponse>, CancellationToken, ValueTask<TResponse>> handler,
+        Action<string>? observer = null)
+        => AddHandler(name, ChainNodeKind.Middleware, new DelegateHandler(handler), observer);
+
+    private ChainBuilder<TRequest, TResponse> AddHandler(
+        string name,
+        ChainNodeKind kind,
+        IHandler<TRequest, TResponse> handler,
+        Action<string>? handlerObserver = null)
+    {
+        _steps.Add(new Step(
+            new ChainNode(name, kind, false, []),
+            (nextHandler, observer) => observer is null
+                ? (request, cancellationToken) => handler.HandleAsync(request, nextHandler, cancellationToken)
+                : Observe(name, handler, nextHandler, observer),
+            handlerObserver));
+        return this;
+    }
+
+    private ChainNode Describe(string name = "chain", ChainNodeKind kind = ChainNodeKind.Chain)
+        => new(name, kind, _fallback is not null, [.. _steps.Select(step => step.Node)]);
 
     /// <summary>
     /// Snapshots the configured handlers into an open composition: a function turning the step invoked
     /// when no handler accepted the request into the composed pipeline.
     /// </summary>
     /// <returns>The open composition of the configured handlers.</returns>
-    private Func<NextHandler<TRequest, TResponse>, NextHandler<TRequest, TResponse>> CreateComposer()
+    private ChainComposer<TRequest, TResponse> CreateComposer()
     {
         var steps = _steps.ToArray();
         var fallback = _fallback;
+        var unhandledSink = _unhandledSink;
 
-        return terminal =>
+        return (terminal, observer) =>
         {
-            var pipeline = fallback ?? terminal;
+            // An observer only sees the steps registered after it, so the observers accumulate from the
+            // first step to the last one before the pipeline is composed in the opposite direction.
+            var observers = new Action<string>?[steps.Length];
+            var current = observer;
+            for (var i = 0; i < steps.Length; i++)
+            {
+                observers[i] = current;
+                current += steps[i].Observer;
+            }
+
+            var pipeline = fallback is null ? terminal : ComposeFallback(fallback, unhandledSink, current);
 
             for (var i = steps.Length - 1; i >= 0; i--)
             {
-                pipeline = steps[i](pipeline);
+                pipeline = steps[i].Compose(pipeline, observers[i]);
             }
 
             return pipeline;
         };
     }
+
+    private static NextHandler<TRequest, TResponse> ComposeFallback(
+        NextHandler<TRequest, TResponse> fallback,
+        Func<TRequest, CancellationToken, ValueTask>? unhandledSink,
+        Action<string>? observer)
+    {
+        if (unhandledSink is null && observer is null)
+        {
+            return fallback;
+        }
+
+        return async (request, cancellationToken) =>
+        {
+            if (unhandledSink is not null)
+            {
+                await unhandledSink(request, cancellationToken).ConfigureAwait(false);
+            }
+
+            var response = await fallback(request, cancellationToken).ConfigureAwait(false);
+            observer?.Invoke("fallback");
+            return response;
+        };
+    }
+
+    /// <summary>Reports the handler as the one that produced the response unless it delegated.</summary>
+    private static NextHandler<TRequest, TResponse> Observe(
+        string name,
+        IHandler<TRequest, TResponse> handler,
+        NextHandler<TRequest, TResponse> nextHandler,
+        Action<string> observer)
+        => async (request, cancellationToken) =>
+        {
+            var delegated = false;
+            var response = await handler.HandleAsync(
+                request,
+                (nextRequest, nextToken) =>
+                {
+                    delegated = true;
+                    return nextHandler(nextRequest, nextToken);
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            if (!delegated)
+            {
+                observer(name);
+            }
+
+            return response;
+        };
+
+    private sealed record Step(
+        ChainNode Node,
+        ChainComposer<TRequest, TResponse> Compose,
+        Action<string>? Observer = null);
 
     private sealed class DelegateHandler(
         Func<TRequest, NextHandler<TRequest, TResponse>, CancellationToken, ValueTask<TResponse>> handler)

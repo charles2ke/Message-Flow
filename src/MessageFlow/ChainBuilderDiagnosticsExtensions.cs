@@ -4,10 +4,10 @@ using System.Globalization;
 namespace MessageFlow;
 
 /// <summary>
-/// Adds logging and tracing middleware to a <see cref="ChainBuilder{TRequest, TResponse}"/>.
+/// Adds logging, tracing and metrics middleware to a <see cref="ChainBuilder{TRequest, TResponse}"/>.
 /// </summary>
 /// <remarks>
-/// Both middlewares wrap the remainder of the chain, so they observe every handler registered after
+/// The middlewares wrap the remainder of the chain, so they observe every handler registered after
 /// them — register them first to observe the whole chain.
 /// </remarks>
 public static class ChainBuilderDiagnosticsExtensions
@@ -40,7 +40,7 @@ public static class ChainBuilderDiagnosticsExtensions
 
         var chainName = $"{typeof(TRequest).Name} -> {typeof(TResponse).Name}";
 
-        return builder.Use(async (request, nextHandler, cancellationToken) =>
+        return builder.AddMiddleware("logging", async (request, nextHandler, cancellationToken) =>
         {
             if (logger.IsEnabled(level))
             {
@@ -105,7 +105,7 @@ public static class ChainBuilderDiagnosticsExtensions
         var requestType = typeof(TRequest).FullName;
         var responseType = typeof(TResponse).FullName;
 
-        return builder.Use(async (request, nextHandler, cancellationToken) =>
+        return builder.AddMiddleware("tracing", async (request, nextHandler, cancellationToken) =>
         {
             using var activity = ChainDiagnostics.ActivitySource.StartActivity(activityName, ActivityKind.Internal);
             activity?.SetTag(ChainDiagnostics.RequestTypeTag, requestType);
@@ -131,6 +131,76 @@ public static class ChainBuilderDiagnosticsExtensions
                 throw;
             }
         });
+    }
+
+    /// <summary>
+    /// Appends a middleware that records the metrics of the remainder of the chain on
+    /// <see cref="ChainDiagnostics.Meter"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Every request increments <see cref="ChainDiagnostics.RequestCounterName"/> and is recorded in
+    /// the <see cref="ChainDiagnostics.RequestDurationName"/> histogram, in seconds, tagged with the
+    /// chain name and the outcome: <c>completed</c>, <c>unhandled</c>, <c>cancelled</c> or
+    /// <c>failed</c>.
+    /// </para>
+    /// <para>
+    /// Every response increments <see cref="ChainDiagnostics.HandledCounterName"/>, tagged with the
+    /// name of the handler that produced it without delegating to the next one, or with
+    /// <c>fallback</c>. The request itself is never recorded.
+    /// </para>
+    /// </remarks>
+    /// <typeparam name="TRequest">The type of the request flowing through the chain.</typeparam>
+    /// <typeparam name="TResponse">The type of the response produced by the chain.</typeparam>
+    /// <param name="builder">The builder to append the middleware to.</param>
+    /// <param name="chainName">The name identifying the chain; defaults to its type names.</param>
+    /// <returns>The same builder instance, for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
+    public static ChainBuilder<TRequest, TResponse> UseMetrics<TRequest, TResponse>(
+        this ChainBuilder<TRequest, TResponse> builder,
+        string? chainName = null)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+
+        var chainTag = new KeyValuePair<string, object?>(
+            ChainDiagnostics.ChainNameTag,
+            chainName ?? $"{typeof(TRequest).Name} -> {typeof(TResponse).Name}");
+
+        return builder.AddMiddleware(
+            "metrics",
+            async (request, nextHandler, cancellationToken) =>
+            {
+                var timestamp = Stopwatch.GetTimestamp();
+                var outcome = "completed";
+
+                try
+                {
+                    return await nextHandler(request, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    outcome = exception switch
+                    {
+                        UnhandledRequestException => "unhandled",
+                        OperationCanceledException => "cancelled",
+                        _ => "failed",
+                    };
+                    throw;
+                }
+                finally
+                {
+                    var outcomeTag = new KeyValuePair<string, object?>(ChainDiagnostics.OutcomeTag, outcome);
+                    ChainDiagnostics.RequestCounter.Add(1, chainTag, outcomeTag);
+                    ChainDiagnostics.RequestDuration.Record(
+                        Stopwatch.GetElapsedTime(timestamp).TotalSeconds,
+                        chainTag,
+                        outcomeTag);
+                }
+            },
+            handlerName => ChainDiagnostics.HandledCounter.Add(
+                1,
+                chainTag,
+                new KeyValuePair<string, object?>(ChainDiagnostics.HandlerNameTag, handlerName)));
     }
 
     private static string Elapsed(long timestamp)
