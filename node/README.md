@@ -151,7 +151,7 @@ npm test
 ```
 
 The build treats compiler warnings and unused variables as errors. Tests use the built-in Node.js
-test runner.
+test runner. Run `npm run test:coverage` on Node.js 22.8 or later to enforce the CI coverage thresholds.
 
 ## Differences from the .NET and Java libraries
 
