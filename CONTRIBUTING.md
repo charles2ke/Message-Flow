@@ -24,6 +24,8 @@ contributor licence agreement. All project spaces are governed by the
 | Path | Contents |
 | --- | --- |
 | `src/MessageFlow` | C# library (`net8.0`, `net10.0`) |
+| `src/MessageFlow.DependencyInjection` | Optional container integration for the C# library |
+| `conformance/` | Scenarios run by the test suite of every port; a behaviour change starts here |
 | `tests/MessageFlow.Tests` | C# test suite, 100% coverage gate |
 | `java/` | Java 17 port (Maven, `io.github.charles2ke:messageflow`, package `io.github.messageflow`) |
 | `python/` | Python 3.9+ port (src layout, package `messageflow`) |
@@ -44,7 +46,8 @@ check passes.
 dotnet build MessageFlow.slnx
 dotnet format MessageFlow.slnx --verify-no-changes
 dotnet test tests/MessageFlow.Tests/MessageFlow.Tests.csproj \
-  -p:CollectCoverage=true -p:Threshold=100 -p:ThresholdType="line%2cbranch%2cmethod"
+  -p:CollectCoverage=true -p:Include="[MessageFlow]*%2c[MessageFlow.DependencyInjection]*" \
+  -p:Threshold=100 -p:ThresholdType="line%2cbranch%2cmethod"
 
 # Java
 (cd java && mvn verify && mvn javadoc:javadoc)

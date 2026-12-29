@@ -9,6 +9,8 @@ import {
   ChainLogLevel,
   UnhandledRequestError,
   createChain,
+  describeChain,
+  toMermaid,
 } from "./assets/messageflow/index.js";
 import { LANGUAGES as LANGUAGE_CATALOGUE } from "./languages.js";
 
@@ -47,10 +49,12 @@ function createTicketTriageChain(logger, accepted) {
     .useWhen(
       (ticket) => ticket.kind === "refund",
       (ticket) => accepted("refund", `refund issued for ticket ${ticket.id}`),
+      "refund",
     )
     .useWhen(
       (ticket) => ticket.kind === "passwordReset",
       (ticket) => accepted("password-reset", `reset link sent for ticket ${ticket.id}`),
+      "password-reset",
     )
     .useBranch(
       (ticket) => ticket.priority === "urgent",
@@ -58,7 +62,9 @@ function createTicketTriageChain(logger, accepted) {
         branch.useWhen(
           (ticket) => ticket.kind === "other",
           (ticket) => accepted("escalation", `ticket ${ticket.id} escalated to a human agent`),
+          "escalate",
         ),
+      "escalation",
     )
     .withFallback((ticket) => accepted("fallback", `ticket ${ticket.id} queued for triage`))
     .build();
@@ -171,6 +177,19 @@ function matches(condition, request) {
   return request > condition.greaterThan;
 }
 
+function describeTicketTriage() {
+  const chain = createTicketTriageChain(new RecordingLogger(), () => Promise.resolve(""));
+  const composition = describeChain(chain);
+
+  return json(200, {
+    name: "ticket-triage",
+    count: chain.count,
+    handlers: TICKET_TRIAGE_DESCRIPTION,
+    composition,
+    mermaid: toMermaid(composition),
+  });
+}
+
 async function executeTicketTriage(body) {
   const error = validateTicket(body);
   if (error !== null) {
@@ -214,6 +233,7 @@ async function executeAdHocChain(body) {
         handledBy = handler.name;
         return Promise.resolve(formatResponse(handler.respond, request));
       },
+      handler.name,
     );
   }
 
@@ -256,14 +276,7 @@ const router = createChain()
   )
   .useWhen(
     (call) => call.method === "GET" && call.path === "/chains/ticket-triage",
-    () =>
-      Promise.resolve(
-        json(200, {
-          name: "ticket-triage",
-          count: createTicketTriageChain(new RecordingLogger(), () => Promise.resolve("")).count,
-          handlers: TICKET_TRIAGE_DESCRIPTION,
-        }),
-      ),
+    () => Promise.resolve(describeTicketTriage()),
   )
   .useWhen(
     (call) => call.method === "POST" && call.path === "/chains/ticket-triage/execute",

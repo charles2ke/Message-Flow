@@ -63,6 +63,12 @@ flowchart LR
 - Optional fallback for unhandled requests.
 - Opt-in observability: `UseLogging` for structured log entries and `UseTracing` for
   `System.Diagnostics.Activity` traces — no third-party dependency required.
+- Built-in middlewares for validation, metrics, timeouts, retries and circuit breaking.
+- Handler discovery with a deterministic order and duplicate detection, plus an optional
+  `Microsoft.Extensions.DependencyInjection` package with scoped handlers.
+- Notifications for many handlers, chains without a response and streamed responses.
+- Export of the composition as JSON or Mermaid, and a sink that observes unhandled requests.
+- Behaviour shared by every port and verified by one [conformance suite](conformance/README.md).
 
 ## Installation
 
@@ -70,6 +76,13 @@ The C# library targets `net8.0` and `net10.0`. Install it from NuGet:
 
 ```bash
 dotnet add package MessageFlow
+```
+
+The core package has no dependencies. Registration in a `Microsoft.Extensions.DependencyInjection`
+container is a separate, optional package, available from the next release:
+
+```bash
+dotnet add package MessageFlow.DependencyInjection
 ```
 
 To build from source instead, clone the repository and add a project reference:
@@ -275,11 +288,149 @@ Collect the traces with OpenTelemetry by subscribing to the activity source:
 tracerProviderBuilder.AddSource(ChainDiagnostics.ActivitySourceName);
 ```
 
+### Validation, metrics and resilience
+
+Each of these middlewares covers everything registered after it, so their order matters. This one is a
+good default: every attempt passes the circuit breaker and has its own timeout.
+
+```csharp
+// Create the breaker once and share it between the chains that call the same dependency
+var breaker = new CircuitBreaker(failureThreshold: 5, breakDuration: TimeSpan.FromSeconds(30));
+
+var chain = Chain.Create<Order, string>()
+    .UseMetrics("orders")
+    .UseValidation(new OrderAmountValidator())
+    .UseRetry(new RetryOptions { MaxAttempts = 3 })
+    .UseCircuitBreaker(breaker)
+    .UseTimeout(TimeSpan.FromSeconds(5))
+    .Use(new AcceptOrderHandler())
+    .Build();
+```
+
+- **`UseValidation`** runs every `IValidator<TRequest>` and throws one `RequestValidationException`
+  with all the errors. Pass a callback as the second argument to return a response instead.
+- **`UseRetry`** waits with an exponential backoff and jitter between attempts. It does not retry
+  cancellations, unhandled requests, validation errors or an open circuit. Handlers must be safe to
+  run more than once.
+- **`UseCircuitBreaker`** fails fast with `CircuitOpenException` after consecutive failures, then lets
+  one request probe the dependency.
+- **`UseTimeout`** throws `ChainTimeoutException` and cancels the token of the handlers. A handler that
+  ignores the token keeps running in the background, and one that blocks its thread cannot be timed out.
+- **`UseMetrics`** records the instruments below on the meter named `ChainDiagnostics.MeterName`. The
+  request itself is never recorded.
+
+| Instrument | Kind | Tags |
+| --- | --- | --- |
+| `messageflow.requests` | Counter | `messageflow.chain`, `messageflow.outcome`: `completed`, `unhandled`, `cancelled` or `failed` |
+| `messageflow.request.duration` | Histogram, seconds | `messageflow.chain`, `messageflow.outcome` |
+| `messageflow.handled` | Counter | `messageflow.chain`, `messageflow.handler`: the handler name, or `fallback` |
+
+```csharp
+meterProviderBuilder.AddMeter(ChainDiagnostics.MeterName);
+```
+
+### Unhandled requests
+
+`WithUnhandledSink` observes the requests no handler accepted, for example to store them in a
+dead-letter queue. It runs before the fallback, or before `UnhandledRequestException` is thrown:
+
+```csharp
+builder.WithUnhandledSink((ticket, token) => deadLetters.StoreAsync(ticket, token));
+```
+
+### Handler discovery and dependency injection
+
+`AddMessageFlowFromAssembly` registers a chain for every request and response pair handled in an
+assembly. Handlers run in ascending `order`, then by name, and a duplicate name throws
+`DuplicateHandlerException`:
+
+```csharp
+[MessageHandler(order: 1, Name = "review")]
+public sealed class ReviewHandler(OrderJournal journal) : HandlerBase<Order, string> { /* ... */ }
+
+services.AddMessageFlowFromAssembly(typeof(ReviewHandler).Assembly);
+
+// Optional: add middlewares, which run before the discovered handlers, and a fallback
+services.AddMessageFlow<Order, string>(options => options
+    .Configure((provider, builder) => builder.UseMetrics("orders").UseCircuitBreaker(breaker)));
+```
+
+Inject `IChain<Order, string>` to use it. The chain is composed once per scope and its handlers are
+scoped by default, so they can depend on per-request services. `Configure` runs once per scope: create
+shared state, such as a circuit breaker, outside of it.
+
+Without a container, `HandlerRegistry<TRequest, TResponse>` offers the same ordering. `when` restricts a
+handler to matching requests:
+
+```csharp
+new HandlerRegistry<Order, string>()
+    .Add("vip", new VipHandler(), order: 10, when: order => order.Amount > 500)
+    .AddFromAssembly(typeof(Order).Assembly)
+    .ApplyTo(builder);
+```
+
+Assembly scanning uses reflection, so it is not suited to trimmed or native AOT applications.
+
+### Notifications
+
+A chain gives a request to the first handler that accepts it. A `NotificationPublisher<TNotification>`
+gives a notification to all of its handlers:
+
+```csharp
+var publisher = new NotificationPublisher<OrderAccepted>(
+    [new ReserveStock(), new SendConfirmation()],
+    PublishStrategy.Parallel);
+
+await publisher.PublishAsync(new OrderAccepted(42));
+```
+
+`Sequential`, the default, stops at the first failure. `SequentialContinueOnError` and `Parallel` run
+every handler and then throw an `AggregateException`. With the container, use
+`AddNotificationHandler<OrderAccepted, ReserveStock>()` or the assembly scan.
+
+### Requests without a response and streams
+
+```csharp
+IChain<Ticket, Unit> archive = Chain.Create<Ticket>()
+    .UseWhen(ticket => ticket.IsClosed, (ticket, token) => store.ArchiveAsync(ticket, token))
+    .Build();
+
+IChain<int, IAsyncEnumerable<int>> countdown = Chain.CreateStream<int, int>()
+    .WithFallback((from, _) => new(CountDownAsync(from)))
+    .Build();
+
+await foreach (var number in countdown.StreamAsync(3))
+{
+    Console.WriteLine(number);
+}
+```
+
+Middlewares cover the creation of the stream, not its enumeration: a timeout or a retry does not apply
+to the individual items.
+
+### Inspecting a chain
+
+`Describe` exports the names, order and nesting of the handlers. The JSON format is the same in every
+port:
+
+```csharp
+Console.WriteLine(chain.Describe().ToMermaid()); // or ToJson()
+```
+
+Handlers are named after their type, and lambdas `inline`. Choose a name with `Use(name, handler)` and
+the named overloads of `UseWhen` and `UseBranch`; the same names appear in the metrics.
+
+### Coming from MediatR
+
+[Migrating from MediatR](docs/migrating-from-mediatr.md) maps requests, pipeline behaviours,
+notifications, streams and assembly scanning to their equivalents here.
+
 ## Samples
 
 The [`samples/MessageFlow.Samples`](samples/MessageFlow.Samples/README.md) project contains runnable
 examples for quick start routing, `HandlerBase<,>` handlers, merged chain fragments, middleware,
-fallbacks, cancellation, logging and tracing, and a custom retry handler:
+fallbacks, cancellation, logging and tracing, a custom retry handler, and an order pipeline combining
+dependency injection, validation, resilience and notifications:
 
 ```bash
 dotnet run --project samples/MessageFlow.Samples/MessageFlow.Samples.csproj
@@ -292,16 +443,41 @@ dotnet run --project samples/MessageFlow.Samples/MessageFlow.Samples.csproj
 | --- | --- | --- |
 | `Chain&lt;TRequest, TResponse&gt;` | class | Default IChain&lt;TRequest, TResponse&gt; implementation. The handler pipeline is composed once, at build time, so execution is a simple delegate call. |
 | `ChainBuilder&lt;TRequest, TResponse&gt;` | class | Builds an immutable IChain&lt;TRequest, TResponse&gt; from an ordered set of handlers. |
-| `ChainBuilderDiagnosticsExtensions` | class | Adds logging and tracing middleware to a ChainBuilder&lt;TRequest, TResponse&gt;. |
-| `ChainDiagnostics` | class | The diagnostic primitives the library exposes to tracing infrastructure such as OpenTelemetry. |
+| `ChainBuilderDiagnosticsExtensions` | class | Adds logging, tracing and metrics middleware to a ChainBuilder&lt;TRequest, TResponse&gt;. |
+| `ChainBuilderResilienceExtensions` | class | Adds timeout, retry and circuit breaker middleware to a ChainBuilder&lt;TRequest, TResponse&gt;. |
+| `ChainBuilderValidationExtensions` | class | Adds validation middleware to a ChainBuilder&lt;TRequest, TResponse&gt;. |
+| `ChainDiagnostics` | class | The diagnostic primitives the library exposes to tracing and metrics infrastructure such as OpenTelemetry. |
 | `Chain` | class | Entry point for creating chains of responsibility. |
+| `ChainIntrospectionExtensions` | class | Exposes the composition of a chain. |
 | `ChainLogLevel` | enum | The severity of an entry written by a chain to an IChainLogger. |
+| `ChainNode` | record | Describes a chain, or one of its steps, for debugging and visualisation. |
+| `ChainNodeKind` | enum | The kind of a ChainNode. |
+| `ChainStreamExtensions` | class | Executes chains created by Chain.CreateStream&lt;TRequest, TItem&gt;. |
+| `ChainTimeoutException` | class | Thrown by the timeout middleware when the remainder of the chain takes too long. |
+| `CircuitBreaker` | class | Stops sending requests to a failing dependency until it had time to recover. |
+| `CircuitOpenException` | class | Thrown by the circuit breaker middleware when it rejects a request without executing it. |
+| `CircuitState` | enum | The state of a CircuitBreaker. |
+| `DuplicateHandlerException` | class | Thrown when two handlers are registered under the same name. |
 | `HandlerBase&lt;TRequest, TResponse&gt;` | class | Convenience base class for handlers that either fully handle a request or pass it on. |
+| `HandlerRegistration` | record | Describes a handler of a HandlerRegistry&lt;TRequest, TResponse&gt;. |
+| `HandlerRegistry&lt;TRequest, TResponse&gt;` | class | Collects handlers contributed by independent modules and adds them to a chain in a stable order. |
 | `IChain&lt;TRequest, TResponse&gt;` | interface | An immutable, pre-compiled chain of responsibility. |
 | `IChainLogger` | interface | Receives the log entries a chain writes while executing a request. |
 | `IHandler&lt;TRequest, TResponse&gt;` | interface | A single link of a chain of responsibility. |
+| `INotificationHandler&lt;in TNotification&gt;` | interface | Reacts to a notification published to any number of handlers. |
+| `IValidator&lt;in TRequest&gt;` | interface | Validates a request before the handlers of a chain see it. |
+| `MessageHandlerAttribute` | class | Controls how a handler type is registered when an assembly is scanned. |
 | `NextHandler&lt;TRequest, TResponse&gt;` | delegate | Represents the next step of a chain of responsibility. |
+| `NotificationPublisher&lt;TNotification&gt;` | class | Publishes a notification to every registered handler. Contrary to a chain, every handler receives the message and none of them produces a response. |
+| `PublishStrategy` | enum | How a NotificationPublisher&lt;TNotification&gt; invokes its handlers. |
+| `RequestValidationException` | class | Thrown by the validation middleware when a request is invalid. |
+| `RetryOptions` | class | Configures the retry middleware. |
 | `UnhandledRequestException` | class | Thrown when no handler of a chain accepted the request and no fallback was configured. |
+| `Unit` | record struct | The response of a chain whose requests produce no response. |
+| `UnitChainBuilderExtensions` | class | Registers handlers that return no response on a chain created by Chain.Create&lt;TRequest&gt;. |
+| `ValidationError` | record | A reason why a request is invalid. |
+| `MessageFlowOptions&lt;TRequest, TResponse&gt;` | class | Configures the chain registered by AddMessageFlow. |
+| `MessageFlowServiceCollectionExtensions` | class | Registers MessageFlow chains and notification publishers in an IServiceCollection. |
 <!-- END AUTO-GENERATED: api -->
 
 ## Repository layout
@@ -309,6 +485,8 @@ dotnet run --project samples/MessageFlow.Samples/MessageFlow.Samples.csproj
 | Path | Description |
 | --- | --- |
 | `src/MessageFlow` | The C# library. |
+| `src/MessageFlow.DependencyInjection` | Optional `Microsoft.Extensions.DependencyInjection` integration for the C# library. |
+| `conformance` | The scenarios every port must pass, see [conformance](conformance/README.md). |
 | `java` | The Java port of the library, see [java](java/README.md). |
 | `python` | The Python port of the library, see [python](python/README.md). |
 | `node` | The Node/TypeScript port of the library, see [node](node/README.md). |
@@ -324,6 +502,7 @@ dotnet run --project samples/MessageFlow.Samples/MessageFlow.Samples.csproj
 dotnet build MessageFlow.slnx
 dotnet test tests/MessageFlow.Tests/MessageFlow.Tests.csproj \
   -p:CollectCoverage=true \
+  -p:Include="[MessageFlow]*%2c[MessageFlow.DependencyInjection]*" \
   -p:CoverletOutputFormat="cobertura%2cjson" \
   -p:Threshold=100 \
   -p:ThresholdType="line%2cbranch%2cmethod"
@@ -362,7 +541,7 @@ npm test
 
 Each port has its own workflow — `.github/workflows/ci.yml`, `java-ci.yml`, `python-ci.yml` and
 `node-ci.yml` — and the site is built by `pages.yml`. For `push` and `pull_request` events, the
-per-port workflows only run when their own directory changes; each also has a `workflow_dispatch`
+Java, Python and Node workflows only run when their own directory or `conformance` changes; each also has a `workflow_dispatch`
 trigger, so manual runs remain possible regardless of which files changed. Superseded runs on the
 same branch are cancelled, and pull requests check the oldest and the newest supported Python
 version only; the full 3.9–3.13 matrix runs on `main`.
@@ -388,7 +567,7 @@ version (`v1.2.3` publishes `1.2.3`, so tags must carry the full `MAJOR.MINOR.PA
 
 | Port | Package | Registry | Secrets |
 | --- | --- | --- | --- |
-| .NET | `MessageFlow` | NuGet | `NUGET_API_KEY` |
+| .NET | `MessageFlow`, `MessageFlow.DependencyInjection` | NuGet | `NUGET_API_KEY` |
 | Java | `io.github.charles2ke:messageflow` | Maven Central | `CENTRAL_TOKEN_USERNAME`, `CENTRAL_TOKEN_PASSWORD`, `MAVEN_GPG_PRIVATE_KEY`, `MAVEN_GPG_PASSPHRASE` |
 | Python | `messageflow` | PyPI | `PYPI_API_TOKEN` |
 | Node | `@charles2ke/messageflow` | npm | `NPM_TOKEN` |

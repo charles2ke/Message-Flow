@@ -26,11 +26,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"
-SOURCE_DIR = ROOT / "src" / "MessageFlow"
+SOURCE_DIRS = (
+    ROOT / "src" / "MessageFlow",
+    ROOT / "src" / "MessageFlow.DependencyInjection",
+)
 
 TYPE_PATTERN = re.compile(
     r"public\s+(?:sealed\s+|abstract\s+|static\s+|partial\s+|readonly\s+)*"
-    r"(?P<kind>class|interface|record|struct|enum)\s+"
+    r"(?P<kind>class|interface|record\s+struct|record|struct|enum)\s+"
     r"(?P<name>\w+)(?P<generics><[^>(]*>)?"
 )
 
@@ -154,6 +157,7 @@ def summary_for(lines: list[str], index: int) -> str:
     if not match:
         return ""
     summary = CREF_PATTERN.sub(r"\1", match.group(1))
+    summary = re.sub(r"</?c>", "", summary)
     summary = summary.replace("{", "<").replace("}", ">")
     return " ".join(summary.split())
 
@@ -161,7 +165,7 @@ def summary_for(lines: list[str], index: int) -> str:
 def api_section() -> str:
     """Build the public API table."""
     rows: list[tuple[str, str, str]] = []
-    for path in sorted(SOURCE_DIR.glob("*.cs")):
+    for path in (path for source in SOURCE_DIRS for path in sorted(source.glob("*.cs"))):
         lines = path.read_text(encoding="utf-8").splitlines()
         for index, line in enumerate(lines):
             stripped = line.strip()

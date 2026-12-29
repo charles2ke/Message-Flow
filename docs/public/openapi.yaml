@@ -55,7 +55,8 @@ paths:
       summary: Describe the support ticket triage chain
       description: |
         Returns the handlers of the pre-configured ticket triage chain, in registration order, and
-        the number of handlers the chain reports through `Chain.count`.
+        the number of handlers the chain reports through `Chain.count`. `composition` and `mermaid`
+        are exported by the library from the chain itself.
       operationId: describeTicketTriageChain
       responses:
         "200":
@@ -203,7 +204,7 @@ components:
 
     ChainDescription:
       type: object
-      required: [name, count, handlers]
+      required: [name, count, handlers, composition, mermaid]
       properties:
         name:
           type: string
@@ -225,6 +226,33 @@ components:
                 enum: [handler, branch, middleware, fallback]
               description:
                 type: string
+        composition:
+          $ref: "#/components/schemas/ChainNode"
+        mermaid:
+          type: string
+          description: The composition as a Mermaid flowchart.
+          example: |
+            flowchart LR
+              request(["request"])
+
+    ChainNode:
+      type: object
+      description: A chain or one of its steps, in the format shared by every port of the library.
+      required: [name, kind, hasFallback, children]
+      properties:
+        name:
+          type: string
+          example: refund
+        kind:
+          type: string
+          enum: [handler, middleware, branch, chain, external]
+        hasFallback:
+          type: boolean
+        children:
+          type: array
+          items:
+            type: object
+            description: A nested `ChainNode`.
 
     ChainExecutionRequest:
       type: object
