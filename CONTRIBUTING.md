@@ -63,12 +63,14 @@ Comma-separated MSBuild `-p` values must be escaped as `%2c` in a shell, as abov
 
 NuGet lock files are updated by `dotnet restore MessageFlow.slnx` and CI verifies them with
 `--locked-mode`. To update Python development dependencies, change `requirements-dev.in` and
-regenerate `requirements-dev.txt` with pip-tools 7.7.0:
+regenerate `requirements-dev.txt` using Python 3.12 and pip-tools 7.7.0. Keep the
+unconditionally pinned cross-platform dependencies in the input so the generated lock includes
+them for Python 3.9/3.10 and Windows:
 
 ```bash
 cd python
 pip install pip-tools==7.7.0
-pip-compile --generate-hashes --allow-unsafe --strip-extras --no-header \
+pip-compile --generate-hashes --allow-unsafe --no-strip-extras --no-header \
   --output-file requirements-dev.txt requirements-dev.in
 ```
 
