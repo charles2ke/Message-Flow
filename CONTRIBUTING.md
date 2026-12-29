@@ -63,16 +63,20 @@ Comma-separated MSBuild `-p` values must be escaped as `%2c` in a shell, as abov
 
 NuGet lock files are updated by `dotnet restore MessageFlow.slnx` and CI verifies them with
 `--locked-mode`. To update Python development dependencies, change `requirements-dev.in` and
-regenerate `requirements-dev.txt` using Python 3.12 and pip-tools 7.7.0. Keep the
-unconditionally pinned cross-platform dependencies in the input so the generated lock includes
-them for Python 3.9/3.10 and Windows:
+regenerate the universal lock with uv 0.14.0. Keep the Python 3.9 lower bound and
+unconditionally pinned cross-platform dependencies so the lock covers Python 3.9+ and Windows:
 
 ```bash
 cd python
-pip install pip-tools==7.7.0
-pip-compile --generate-hashes --allow-unsafe --no-strip-extras --no-header \
+pip install uv==0.14.0
+uv pip compile --universal --python-version 3.9 --generate-hashes --no-strip-extras \
+  --no-header --no-emit-index-url --no-emit-build-options \
   --output-file requirements-dev.txt requirements-dev.in
 ```
+
+Python 3.9 uses pytest 8.4.2, which is affected by GHSA-6w46-j5rx-g56g; the patched
+pytest 9.0.3 requires Python 3.10 or later. Run Python 3.9 tests only in isolated environments
+without untrusted local users, and use Python 3.10+ where possible.
 
 If you added or changed a public C# type, regenerate the README API table:
 
