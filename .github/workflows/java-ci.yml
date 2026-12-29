@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths:
       - "java/**"
+      - "conformance/**"
       - ".github/workflows/java-ci.yml"
   pull_request:
     branches: [main]
     paths:
       - "java/**"
+      - "conformance/**"
       - ".github/workflows/java-ci.yml"
   workflow_dispatch:
 

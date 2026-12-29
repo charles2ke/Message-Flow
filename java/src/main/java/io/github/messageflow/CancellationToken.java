@@ -11,12 +11,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class CancellationToken {
 
-    private static final CancellationToken NONE = new CancellationToken(null);
+    private static final CancellationToken NONE = new CancellationToken(null, null);
 
     private final AtomicBoolean cancelled;
+    private final CancellationToken parent;
 
-    CancellationToken(AtomicBoolean cancelled) {
+    CancellationToken(AtomicBoolean cancelled, CancellationToken parent) {
         this.cancelled = cancelled;
+        this.parent = parent;
     }
 
     /**
@@ -31,10 +33,11 @@ public final class CancellationToken {
     /**
      * Indicates whether cancellation has been requested.
      *
-     * @return {@code true} when the source of this token was cancelled
+     * @return {@code true} when the source of this token, or the token it is linked to, was cancelled
      */
     public boolean isCancellationRequested() {
-        return cancelled != null && cancelled.get();
+        return cancelled != null && cancelled.get()
+                || parent != null && parent.isCancellationRequested();
     }
 
     /**

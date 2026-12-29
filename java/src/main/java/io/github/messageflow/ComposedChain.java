@@ -3,7 +3,6 @@ package io.github.messageflow;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.function.UnaryOperator;
 
 /**
  * Default {@link Chain} implementation. The handler pipeline is composed once, at build time, so
@@ -14,14 +13,26 @@ import java.util.function.UnaryOperator;
  */
 public final class ComposedChain<T, R> implements Chain<T, R> {
 
-    private final UnaryOperator<NextHandler<T, R>> composer;
+    private final ChainComposer<T, R> composer;
     private final NextHandler<T, R> pipeline;
     private final int count;
+    private final ChainNode description;
 
-    ComposedChain(UnaryOperator<NextHandler<T, R>> composer, int count) {
+    ComposedChain(
+            ChainComposer<T, R> composer,
+            int count,
+            ChainNode description,
+            UnhandledSink<T> unhandledSink) {
         this.composer = composer;
         this.count = count;
-        this.pipeline = composer.apply(ComposedChain::unhandled);
+        this.description = description;
+        this.pipeline = composer.compose(
+                unhandledSink == null
+                        ? ComposedChain::unhandled
+                        : (request, cancellationToken) -> unhandledSink
+                                .observe(request, cancellationToken)
+                                .thenCompose(ignored -> unhandled(request, cancellationToken)),
+                null);
     }
 
     /**
@@ -31,8 +42,13 @@ public final class ComposedChain<T, R> implements Chain<T, R> {
      *
      * @return the open composition of the chain
      */
-    UnaryOperator<NextHandler<T, R>> composer() {
+    ChainComposer<T, R> composer() {
         return composer;
+    }
+
+    @Override
+    public ChainNode describe() {
+        return description;
     }
 
     @Override

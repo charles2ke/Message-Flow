@@ -51,7 +51,10 @@ jobs:
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
 
       - name: Pack
-        run: dotnet pack src/MessageFlow/MessageFlow.csproj --configuration Release --output artifacts -p:PackageVersion="${VERSION}"
+        run: |
+          for project in MessageFlow MessageFlow.DependencyInjection; do
+            dotnet pack "src/${project}/${project}.csproj" --configuration Release --output artifacts -p:PackageVersion="${VERSION}"
+          done
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4

@@ -1,5 +1,6 @@
 package io.github.messageflow;
 
+import java.util.List;
 import java.util.concurrent.CompletionStage;
 
 /**
@@ -27,6 +28,16 @@ public interface Chain<T, R> {
      * @return the number of handlers in the chain
      */
     int count();
+
+    /**
+     * Describes the handlers, branches and merged chains of this chain.
+     *
+     * @return the composition of the chain; a custom implementation is a single
+     *     {@link ChainNodeKind#EXTERNAL} node
+     */
+    default ChainNode describe() {
+        return new ChainNode(ChainNode.typeName(this), ChainNodeKind.EXTERNAL, false, List.of());
+    }
 
     /**
      * Sends a request through the chain.

@@ -1,14 +1,20 @@
 package io.github.messageflow;
 
+import static io.github.messageflow.Stages.invoke;
+import static io.github.messageflow.Stages.unwrap;
+
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
-import java.util.function.UnaryOperator;
 
 /**
  * Builds an immutable {@link Chain} from an ordered set of handlers.
@@ -18,8 +24,9 @@ import java.util.function.UnaryOperator;
  */
 public final class ChainBuilder<T, R> {
 
-    private final List<UnaryOperator<NextHandler<T, R>>> steps = new ArrayList<>();
+    private final List<Step<T, R>> steps = new ArrayList<>();
     private NextHandler<T, R> fallback;
+    private UnhandledSink<T> unhandledSink;
 
     ChainBuilder() {
     }
@@ -34,9 +41,23 @@ public final class ChainBuilder<T, R> {
     public ChainBuilder<T, R> use(Handler<T, R> handler) {
         Objects.requireNonNull(handler, "handler");
 
-        steps.add(nextHandler -> (request, cancellationToken) ->
-                handler.handle(request, nextHandler, cancellationToken));
-        return this;
+        return use(ChainNode.typeName(handler), handler);
+    }
+
+    /**
+     * Appends a named handler to the end of the chain.
+     *
+     * @param name    the name identifying the handler in {@link Chain#describe()} and in the metrics;
+     *                without it, the simple name of the class is used, or {@code inline} for a lambda
+     * @param handler the handler to append
+     * @return the same builder instance, for chaining
+     * @throws NullPointerException any argument is {@code null}
+     */
+    public ChainBuilder<T, R> use(String name, Handler<T, R> handler) {
+        Objects.requireNonNull(name, "name");
+        Objects.requireNonNull(handler, "handler");
+
+        return add(name, ChainNodeKind.HANDLER, handler, null);
     }
 
     /**
@@ -57,7 +78,7 @@ public final class ChainBuilder<T, R> {
     public ChainBuilder<T, R> use(ChainBuilder<T, R> other) {
         Objects.requireNonNull(other, "other");
 
-        steps.add(other.createComposer());
+        steps.add(new Step<>(other.describe("chain", ChainNodeKind.CHAIN), other.createComposer(), null));
         return this;
     }
 
@@ -80,12 +101,15 @@ public final class ChainBuilder<T, R> {
         Objects.requireNonNull(chain, "chain");
 
         if (chain instanceof ComposedChain<T, R> composed) {
-            steps.add(composed.composer());
-        } else {
-            steps.add(ignoredNextHandler -> chain::execute);
+            steps.add(new Step<>(composed.describe(), composed.composer(), null));
+            return this;
         }
 
-        return this;
+        return add(
+                ChainNode.typeName(chain),
+                ChainNodeKind.EXTERNAL,
+                (request, ignoredNextHandler, cancellationToken) -> chain.execute(request, cancellationToken),
+                null);
     }
 
     /**
@@ -98,10 +122,24 @@ public final class ChainBuilder<T, R> {
      * @throws NullPointerException {@code predicate} or {@code handler} is {@code null}
      */
     public ChainBuilder<T, R> useWhen(Predicate<T> predicate, NextHandler<T, R> handler) {
+        return useWhen("when", predicate, handler);
+    }
+
+    /**
+     * Appends a named handler that only runs when {@code predicate} matches the request.
+     *
+     * @param name      the name identifying the handler in {@link Chain#describe()} and in the metrics
+     * @param predicate decides whether the handler is responsible for the request
+     * @param handler   produces the response for accepted requests
+     * @return the same builder instance, for chaining
+     * @throws NullPointerException any argument is {@code null}
+     * @see #useWhen(Predicate, NextHandler)
+     */
+    public ChainBuilder<T, R> useWhen(String name, Predicate<T> predicate, NextHandler<T, R> handler) {
         Objects.requireNonNull(predicate, "predicate");
         Objects.requireNonNull(handler, "handler");
 
-        return use((request, nextHandler, cancellationToken) -> predicate.test(request)
+        return use(name, (request, nextHandler, cancellationToken) -> predicate.test(request)
                 ? handler.handle(request, cancellationToken)
                 : nextHandler.handle(request, cancellationToken));
     }
@@ -123,6 +161,24 @@ public final class ChainBuilder<T, R> {
      * @throws NullPointerException {@code predicate} or {@code configure} is {@code null}
      */
     public ChainBuilder<T, R> useBranch(Predicate<T> predicate, Consumer<ChainBuilder<T, R>> configure) {
+        return useBranch("branch", predicate, configure);
+    }
+
+    /**
+     * Appends a named sub-chain that only runs when {@code predicate} matches the request.
+     *
+     * @param name      the name identifying the branch in {@link Chain#describe()}
+     * @param predicate decides whether the request enters the branch
+     * @param configure adds the handlers of the branch to the supplied builder
+     * @return the same builder instance, for chaining
+     * @throws NullPointerException any argument is {@code null}
+     * @see #useBranch(Predicate, Consumer)
+     */
+    public ChainBuilder<T, R> useBranch(
+            String name,
+            Predicate<T> predicate,
+            Consumer<ChainBuilder<T, R>> configure) {
+        Objects.requireNonNull(name, "name");
         Objects.requireNonNull(predicate, "predicate");
         Objects.requireNonNull(configure, "configure");
 
@@ -130,12 +186,12 @@ public final class ChainBuilder<T, R> {
         configure.accept(branch);
         var branchComposer = branch.createComposer();
 
-        steps.add(nextHandler -> {
-            var branchPipeline = branchComposer.apply(nextHandler);
+        steps.add(new Step<>(branch.describe(name, ChainNodeKind.BRANCH), (nextHandler, observer) -> {
+            var branchPipeline = branchComposer.compose(nextHandler, observer);
             return (request, cancellationToken) -> predicate.test(request)
                     ? branchPipeline.handle(request, cancellationToken)
                     : nextHandler.handle(request, cancellationToken);
-        });
+        }, null));
 
         return this;
     }
@@ -159,7 +215,7 @@ public final class ChainBuilder<T, R> {
         Objects.requireNonNull(level, "level");
         Objects.requireNonNull(chainName, "chainName");
 
-        return use((request, nextHandler, cancellationToken) -> {
+        return add("logging", ChainNodeKind.MIDDLEWARE, (request, nextHandler, cancellationToken) -> {
             if (logger.isEnabled(level)) {
                 logger.log(level, "Executing chain " + chainName + ".", null);
             }
@@ -183,7 +239,7 @@ public final class ChainBuilder<T, R> {
                     logFailure(logger, chainName, timestamp, unwrap(throwable));
                 }
             });
-        });
+        }, null);
     }
 
     /**
@@ -222,7 +278,7 @@ public final class ChainBuilder<T, R> {
             throw new IllegalArgumentException("spanName must not be empty.");
         }
 
-        return use((request, nextHandler, cancellationToken) -> {
+        return add("tracing", ChainNodeKind.MIDDLEWARE, (request, nextHandler, cancellationToken) -> {
             var span = Objects.requireNonNull(
                     tracer.startSpan(spanName, requestType, responseType),
                     "ChainTracer.startSpan must not return null");
@@ -245,7 +301,7 @@ public final class ChainBuilder<T, R> {
 
                 span.close();
             });
-        });
+        }, null);
     }
 
     /**
@@ -262,6 +318,199 @@ public final class ChainBuilder<T, R> {
         Objects.requireNonNull(responseType, "responseType");
 
         return useTracing(tracer, ChainDiagnostics.EXECUTE_SPAN_NAME, requestType.getName(), responseType.getName());
+    }
+
+    /**
+     * Appends a middleware that records the metrics of the remainder of the chain.
+     *
+     * <p>Every request is recorded with its outcome and duration, and every response with the name of
+     * the handler that produced it. The request itself is never recorded.
+     *
+     * @param metrics   receives the measurements
+     * @param chainName the name identifying the chain
+     * @return the same builder instance, for chaining
+     * @throws NullPointerException any argument is {@code null}
+     */
+    public ChainBuilder<T, R> useMetrics(ChainMetrics metrics, String chainName) {
+        Objects.requireNonNull(metrics, "metrics");
+        Objects.requireNonNull(chainName, "chainName");
+
+        return add("metrics", ChainNodeKind.MIDDLEWARE, (request, nextHandler, cancellationToken) -> {
+            var timestamp = System.nanoTime();
+            return invoke(() -> nextHandler.handle(request, cancellationToken))
+                    .whenComplete((response, throwable) -> metrics.recordRequest(
+                            chainName,
+                            ChainOutcome.of(throwable),
+                            Duration.ofNanos(System.nanoTime() - timestamp)));
+        }, handlerName -> metrics.recordHandled(chainName, handlerName));
+    }
+
+    /**
+     * Appends a metrics middleware named after the library.
+     *
+     * @param metrics receives the measurements
+     * @return the same builder instance, for chaining
+     * @throws NullPointerException {@code metrics} is {@code null}
+     */
+    public ChainBuilder<T, R> useMetrics(ChainMetrics metrics) {
+        return useMetrics(metrics, ChainDiagnostics.TRACER_NAME);
+    }
+
+    /**
+     * Appends a middleware that fails with {@link RequestValidationException} when a request is
+     * invalid, before the remainder of the chain runs.
+     *
+     * <p>Every validator runs, in order, and their errors are aggregated.
+     *
+     * @param validators return the errors of the request, empty when it is valid
+     * @return the same builder instance, for chaining
+     * @throws NullPointerException {@code validators} or one of them is {@code null}
+     */
+    public ChainBuilder<T, R> useValidation(List<Validator<T>> validators) {
+        return useValidation(validators, (request, errors) -> {
+            throw new RequestValidationException(errors);
+        });
+    }
+
+    /**
+     * Appends a middleware that answers invalid requests instead of the remainder of the chain.
+     *
+     * <p>Every validator runs, in order, and their errors are aggregated.
+     *
+     * @param validators return the errors of the request, empty when it is valid
+     * @param onInvalid  creates the response of an invalid request from its errors
+     * @return the same builder instance, for chaining
+     * @throws NullPointerException any argument, or one of the validators, is {@code null}
+     */
+    public ChainBuilder<T, R> useValidation(
+            List<Validator<T>> validators,
+            BiFunction<T, List<ValidationError>, R> onInvalid) {
+        Objects.requireNonNull(onInvalid, "onInvalid");
+        var snapshot = List.copyOf(validators);
+
+        return add("validation", ChainNodeKind.MIDDLEWARE, (request, nextHandler, cancellationToken) -> {
+            CompletionStage<List<ValidationError>> validation =
+                    CompletableFuture.completedFuture(new ArrayList<>());
+            for (var validator : snapshot) {
+                validation = validation.thenCompose(errors -> validator
+                        .validate(request, cancellationToken)
+                        .thenApply(found -> {
+                            errors.addAll(found);
+                            return errors;
+                        }));
+            }
+
+            return validation.thenCompose(errors -> errors.isEmpty()
+                    ? nextHandler.handle(request, cancellationToken)
+                    : CompletableFuture.completedFuture(onInvalid.apply(request, List.copyOf(errors))));
+        }, null);
+    }
+
+    /**
+     * Appends a middleware that fails with {@link ChainTimeoutException} when the remainder of the
+     * chain takes too long.
+     *
+     * <p>When the timeout elapses the token received by the remainder of the chain is cancelled. A
+     * handler that ignores its token is abandoned: it keeps running and its outcome is discarded. A
+     * handler that blocks the calling thread instead of returning its stage cannot be timed out.
+     * Register the retry before the timeout to limit each attempt, or after it to limit all the
+     * attempts together.
+     *
+     * @param timeout the time the remainder of the chain has to complete
+     * @return the same builder instance, for chaining
+     * @throws NullPointerException     {@code timeout} is {@code null}
+     * @throws IllegalArgumentException {@code timeout} is not positive
+     */
+    public ChainBuilder<T, R> useTimeout(Duration timeout) {
+        Objects.requireNonNull(timeout, "timeout");
+        if (timeout.isNegative() || timeout.isZero()) {
+            throw new IllegalArgumentException("timeout must be positive.");
+        }
+        var nanoseconds = timeout.toNanos();
+
+        return add("timeout", ChainNodeKind.MIDDLEWARE, (request, nextHandler, cancellationToken) -> {
+            var source = new CancellationTokenSource(cancellationToken);
+            var result = new CompletableFuture<R>();
+
+            // Completing the timer releases its scheduled task. The timeout is reported on another
+            // thread, so the continuations of the caller never run on the shared timer thread.
+            var timer = new CompletableFuture<Void>();
+            timer.orTimeout(nanoseconds, TimeUnit.NANOSECONDS).exceptionallyAsync(elapsed -> {
+                source.cancel();
+                result.completeExceptionally(new ChainTimeoutException(timeout));
+                return null;
+            });
+
+            invoke(() -> nextHandler.handle(request, source.token())).whenComplete((response, throwable) -> {
+                timer.complete(null);
+                if (throwable == null) {
+                    result.complete(response);
+                } else {
+                    result.completeExceptionally(unwrap(throwable));
+                }
+            });
+            return result;
+        }, null);
+    }
+
+    /**
+     * Appends a middleware that executes the remainder of the chain again when it fails.
+     *
+     * <p>The last failure is reported unchanged. Nothing is retried once the token is cancelled; a
+     * token cancelled during a delay is noticed when the delay ends. The handlers after the middleware
+     * can run several times for one request, so they must be idempotent.
+     *
+     * @param options the number of attempts, the delays and the failures to retry
+     * @return the same builder instance, for chaining
+     * @throws NullPointerException {@code options} is {@code null}
+     */
+    public ChainBuilder<T, R> useRetry(RetryOptions options) {
+        Objects.requireNonNull(options, "options");
+
+        return add("retry", ChainNodeKind.MIDDLEWARE, (request, nextHandler, cancellationToken) ->
+                attempt(1, options, request, nextHandler, cancellationToken), null);
+    }
+
+    /**
+     * Appends a middleware that fails with {@link CircuitOpenException} while the circuit is open.
+     *
+     * @param circuitBreaker the breaker, shared by every chain calling the same dependency
+     * @return the same builder instance, for chaining
+     * @throws NullPointerException {@code circuitBreaker} is {@code null}
+     */
+    public ChainBuilder<T, R> useCircuitBreaker(CircuitBreaker circuitBreaker) {
+        Objects.requireNonNull(circuitBreaker, "circuitBreaker");
+
+        return add("circuitBreaker", ChainNodeKind.MIDDLEWARE, (request, nextHandler, cancellationToken) ->
+                invoke(() -> {
+                    var permit = circuitBreaker.enter();
+                    return invoke(() -> nextHandler.handle(request, cancellationToken))
+                            .whenComplete((response, throwable) -> {
+                                if (throwable == null) {
+                                    circuitBreaker.succeed(permit);
+                                } else {
+                                    circuitBreaker.fail(permit, unwrap(throwable));
+                                }
+                            });
+                }), null);
+    }
+
+    /**
+     * Sets the sink observing every request no handler accepted, for example a dead-letter queue.
+     *
+     * <p>The sink runs before the fallback, or before the chain fails with
+     * {@link UnhandledRequestException} when there is none, and does not change the outcome. A failure
+     * of the sink propagates, so a request is never dropped silently. When the chain is merged into
+     * another one without a fallback of its own, its unhandled requests flow to the parent chain and
+     * are therefore reported to the sink of the parent instead.
+     *
+     * @param sink observes the request
+     * @return the same builder instance, for chaining
+     * @throws NullPointerException {@code sink} is {@code null}
+     */
+    public ChainBuilder<T, R> withUnhandledSink(UnhandledSink<T> sink) {
+        this.unhandledSink = Objects.requireNonNull(sink, "sink");
+        return this;
     }
 
     /**
@@ -285,7 +534,8 @@ public final class ChainBuilder<T, R> {
      * @return the composed chain
      */
     public Chain<T, R> build() {
-        return new ComposedChain<>(createComposer(), steps.size());
+        return new ComposedChain<>(
+                createComposer(), steps.size(), describe("chain", ChainNodeKind.CHAIN), unhandledSink);
     }
 
     /**
@@ -294,19 +544,123 @@ public final class ChainBuilder<T, R> {
      *
      * @return the open composition of the configured handlers
      */
-    private UnaryOperator<NextHandler<T, R>> createComposer() {
-        List<UnaryOperator<NextHandler<T, R>>> snapshot = List.copyOf(steps);
+    private ChainComposer<T, R> createComposer() {
+        var snapshot = List.copyOf(steps);
         var snapshotFallback = fallback;
+        var snapshotSink = unhandledSink;
 
-        return terminal -> {
-            NextHandler<T, R> pipeline = snapshotFallback == null ? terminal : snapshotFallback;
+        return (terminal, observer) -> {
+            // An observer only sees the steps registered after it, so the observers accumulate from
+            // the first step to the last one before composing in the opposite direction.
+            var observers = new ArrayList<Consumer<String>>(snapshot.size());
+            var last = observer;
+            for (var step : snapshot) {
+                observers.add(last);
+                last = combine(last, step.observer());
+            }
+
+            var pipeline = snapshotFallback == null
+                    ? terminal
+                    : composeFallback(snapshotFallback, snapshotSink, last);
 
             for (var i = snapshot.size() - 1; i >= 0; i--) {
-                pipeline = snapshot.get(i).apply(pipeline);
+                pipeline = snapshot.get(i).composer().compose(pipeline, observers.get(i));
             }
 
             return pipeline;
         };
+    }
+
+    /** Appends a step; {@code handlerObserver} observes the steps registered after it. */
+    private ChainBuilder<T, R> add(
+            String name,
+            ChainNodeKind kind,
+            Handler<T, R> handler,
+            Consumer<String> handlerObserver) {
+        steps.add(new Step<>(
+                new ChainNode(name, kind, false, List.of()),
+                (nextHandler, observer) -> observer == null
+                        ? (request, cancellationToken) -> handler.handle(request, nextHandler, cancellationToken)
+                        : observe(name, handler, nextHandler, observer),
+                handlerObserver));
+        return this;
+    }
+
+    private ChainNode describe(String name, ChainNodeKind kind) {
+        return new ChainNode(name, kind, fallback != null, steps.stream().map(Step::node).toList());
+    }
+
+    private static <T, R> CompletionStage<R> attempt(
+            int attempt,
+            RetryOptions options,
+            T request,
+            NextHandler<T, R> nextHandler,
+            CancellationToken cancellationToken) {
+        return invoke(() -> nextHandler.handle(request, cancellationToken)).exceptionallyCompose(throwable -> {
+            var failure = unwrap(throwable);
+            if (attempt >= options.maxAttempts()
+                    || cancellationToken.isCancellationRequested()
+                    || !options.shouldRetry().test(failure)) {
+                return CompletableFuture.failedFuture(failure);
+            }
+
+            var delay = CompletableFuture.delayedExecutor(
+                    options.getDelay(attempt).toNanos(), TimeUnit.NANOSECONDS);
+            return CompletableFuture
+                    .runAsync(cancellationToken::throwIfCancellationRequested, delay)
+                    .thenCompose(ignored ->
+                            attempt(attempt + 1, options, request, nextHandler, cancellationToken));
+        });
+    }
+
+    /** Reports the requests reaching the fallback to the sink and to the observer. */
+    private static <T, R> NextHandler<T, R> composeFallback(
+            NextHandler<T, R> fallback,
+            UnhandledSink<T> sink,
+            Consumer<String> observer) {
+        NextHandler<T, R> observed = observer == null
+                ? fallback
+                : (request, cancellationToken) -> fallback
+                        .handle(request, cancellationToken)
+                        .thenApply(response -> {
+                            observer.accept("fallback");
+                            return response;
+                        });
+
+        return sink == null
+                ? observed
+                : (request, cancellationToken) -> sink
+                        .observe(request, cancellationToken)
+                        .thenCompose(ignored -> observed.handle(request, cancellationToken));
+    }
+
+    /** Reports the handler as the one that produced the response unless it delegated. */
+    private static <T, R> NextHandler<T, R> observe(
+            String name,
+            Handler<T, R> handler,
+            NextHandler<T, R> nextHandler,
+            Consumer<String> observer) {
+        return (request, cancellationToken) -> {
+            var delegated = new AtomicBoolean();
+            NextHandler<T, R> tracked = (nextRequest, nextToken) -> {
+                delegated.set(true);
+                return nextHandler.handle(nextRequest, nextToken);
+            };
+
+            return handler.handle(request, tracked, cancellationToken).thenApply(response -> {
+                if (!delegated.get()) {
+                    observer.accept(name);
+                }
+                return response;
+            });
+        };
+    }
+
+    private static Consumer<String> combine(Consumer<String> first, Consumer<String> second) {
+        if (first == null) {
+            return second;
+        }
+        return second == null ? first : first.andThen(second);
     }
 
     private static void logFailure(ChainLogger logger, String chainName, long timestamp, Throwable throwable) {
@@ -318,14 +672,11 @@ public final class ChainBuilder<T, R> {
         }
     }
 
-    private static Throwable unwrap(Throwable throwable) {
-        return throwable instanceof CompletionException && throwable.getCause() != null
-                ? throwable.getCause()
-                : throwable;
-    }
-
     private static String elapsed(long timestamp) {
         var elapsedMilliseconds = (System.nanoTime() - timestamp) / 1_000_000d;
         return String.format(Locale.ROOT, "%.3f", elapsedMilliseconds);
+    }
+
+    private record Step<T, R>(ChainNode node, ChainComposer<T, R> composer, Consumer<String> observer) {
     }
 }
