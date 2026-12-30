@@ -30,7 +30,7 @@ async def stream(
         The items of the response.
     """
     token = cancellation_token or CancellationToken.none()
-    items = await chain.execute(request, token)
+    items = (await chain.execute(request, token)).__aiter__()
 
     try:
         # Python 3.9 does not trace the async-for exhaustion arc into finally.
