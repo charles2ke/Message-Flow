@@ -1,5 +1,6 @@
 namespace MessageFlow.Tests;
 
+[Collection(DiagnosticsCollection.Name)]
 public class IntrospectionTests
 {
     [Fact]
@@ -74,6 +75,28 @@ public class IntrospectionTests
             () => Chain.Create<string, string>().UseValidation((IValidator<string>)null!));
 
     [Fact]
+    public async Task Validation_ParamsAcceptsIndividualValidators()
+    {
+        var chain = Chain.Create<string, string>()
+            .UseValidation(new RejectValidator("first"), new RejectValidator("second"))
+            .Build();
+
+        var exception = await Assert.ThrowsAsync<RequestValidationException>(
+            async () => await chain.ExecuteAsync("bad"));
+
+        Assert.Equal(["first", "second"], exception.Errors.Select(error => error.Message));
+
+        IEnumerable<IValidator<string>> validators = [new RejectValidator("enumerable")];
+        var enumerableChain = Chain.Create<string, string>()
+            .UseValidation(validators)
+            .Build();
+
+        var enumerableException = await Assert.ThrowsAsync<RequestValidationException>(
+            async () => await enumerableChain.ExecuteAsync("bad"));
+        Assert.Equal(["enumerable"], enumerableException.Errors.Select(error => error.Message));
+    }
+
+    [Fact]
     public async Task Metrics_CancelledRequest_ReportsTheOutcome()
     {
         var outcomes = new List<object?>();
@@ -119,5 +142,14 @@ public class IntrospectionTests
 
         public ValueTask<string> ExecuteAsync(string request, CancellationToken cancellationToken = default)
             => ValueTask.FromResult(request);
+    }
+
+    private sealed class RejectValidator(string message) : IValidator<string>
+    {
+        public ValueTask<IReadOnlyList<ValidationError>> ValidateAsync(
+            string request,
+            CancellationToken cancellationToken)
+            => ValueTask.FromResult<IReadOnlyList<ValidationError>>(
+                [new ValidationError("request", message)]);
     }
 }

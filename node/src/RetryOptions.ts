@@ -32,11 +32,17 @@ export class RetryOptions {
   /**
    * Creates the options.
    *
-   * @param options - the values replacing the defaults
+   * @param options - the values replacing the defaults; fields set to `undefined` keep their
+   * defaults
    * @throws {RangeError} an option is out of range
    */
   constructor(options: Partial<Omit<RetryOptions, 'getDelay'>> = {}) {
-    Object.assign(this, options);
+    Object.assign(
+      this,
+      Object.fromEntries(
+        Object.entries(options).filter(([, value]) => value !== undefined)
+      )
+    );
 
     if (!Number.isInteger(this.maxAttempts) || this.maxAttempts < 1) {
       throw new RangeError('maxAttempts must be an integer of at least 1');

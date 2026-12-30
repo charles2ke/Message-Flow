@@ -186,6 +186,20 @@ class FeaturesTest {
         }
 
         @Test
+        void discardLateFailureAfterTimeout() {
+            var pending = new CompletableFuture<String>();
+            var chain = Chain.<String, String>create()
+                    .useTimeout(Duration.ofMillis(5))
+                    .withFallback((request, token) -> pending)
+                    .build();
+            var execution = chain.execute("a");
+
+            assertFails(ChainTimeoutException.class, execution);
+            pending.completeExceptionally(new IllegalStateException("too late"));
+            assertFails(ChainTimeoutException.class, execution);
+        }
+
+        @Test
         void linkTheTokenToTheOneOfTheCaller() {
             var source = new CancellationTokenSource();
             var chain = Chain.<String, String>create()

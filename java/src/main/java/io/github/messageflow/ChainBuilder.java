@@ -442,11 +442,12 @@ public final class ChainBuilder<T, R> {
             });
 
             invoke(() -> nextHandler.handle(request, source.token())).whenComplete((response, throwable) -> {
-                timer.complete(null);
-                if (throwable == null) {
-                    result.complete(response);
-                } else {
-                    result.completeExceptionally(unwrap(throwable));
+                if (timer.complete(null)) {
+                    if (throwable == null) {
+                        result.complete(response);
+                    } else {
+                        result.completeExceptionally(unwrap(throwable));
+                    }
                 }
             });
             return result;

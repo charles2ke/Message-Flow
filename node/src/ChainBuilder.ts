@@ -2,6 +2,7 @@ import { CancellationToken } from './CancellationToken.js';
 import { CancellationTokenSource } from './CancellationTokenSource.js';
 import type { Chain } from './Chain.js';
 import {
+  type ChainNextHandler,
   combineObservers,
   type ChainComposer,
   type HandlerObserver,
@@ -187,10 +188,10 @@ export class ChainBuilder<TRequest, TResponse> {
       node: branch.describe(name, 'branch'),
       compose: (nextHandler, observer) => {
         const branchPipeline = branchComposer(nextHandler, observer);
-        return (request, cancellationToken) =>
+        return (request, cancellationToken, additionalObserver) =>
           predicate(request)
-            ? branchPipeline(request, cancellationToken)
-            : nextHandler(request, cancellationToken);
+            ? branchPipeline(request, cancellationToken, additionalObserver)
+            : nextHandler(request, cancellationToken, additionalObserver);
       },
     });
 
@@ -312,7 +313,8 @@ export class ChainBuilder<TRequest, TResponse> {
    * Appends a middleware that records the metrics of the remainder of the chain.
    *
    * Every request is recorded with its outcome and duration, and every response with the name of the
-   * handler that produced it. The request itself is never recorded.
+   * handler that produced it. When used in a branch or merged fragment, it also observes responses
+   * from the parent continuation reached by fall-through. The request itself is never recorded.
    *
    * @param metrics - receives the measurements
    * @param chainName - the name identifying the chain
@@ -566,11 +568,15 @@ export class ChainBuilder<TRequest, TResponse> {
   ): this {
     this.steps.push({
       node: createNode(name, kind),
-      compose: (next, observer) =>
-        observer === undefined
-          ? (request, cancellationToken) =>
-              handler(request, next, cancellationToken)
-          : observe(name, handler, next, observer),
+      compose: (next, observer) => {
+        const observed = observe(name, handler, next, observer);
+        return observer === undefined
+          ? (request, cancellationToken, additionalObserver) =>
+              additionalObserver === undefined
+                ? handler(request, next, cancellationToken)
+                : observed(request, cancellationToken, additionalObserver)
+          : observed;
+      },
       observer: handlerObserver,
     });
     return this;
@@ -602,14 +608,24 @@ export class ChainBuilder<TRequest, TResponse> {
       // first step to the last one before composing in the opposite direction.
       const observers: (HandlerObserver | undefined)[] = [];
       let last = observer;
+      let localLast: HandlerObserver | undefined;
       for (const step of snapshot) {
         observers.push(last);
         last = combineObservers(last, step.observer);
+        localLast = combineObservers(localLast, step.observer);
       }
 
-      let pipeline: NextHandler<TRequest, TResponse> =
+      const localObserver = localLast;
+      let pipeline: ChainNextHandler<TRequest, TResponse> =
         snapshotFallback === null
-          ? terminal
+          ? localObserver === undefined
+            ? terminal
+            : (request, cancellationToken, additionalObserver) =>
+                terminal(
+                  request,
+                  cancellationToken,
+                  combineObservers(localObserver, additionalObserver)
+                )
           : composeFallback(snapshotFallback, snapshotSink, last);
 
       for (let i = snapshot.length - 1; i >= 0; i--) {
@@ -647,15 +663,11 @@ function composeFallback<TRequest, TResponse>(
   fallback: NextHandler<TRequest, TResponse>,
   sink: UnhandledSink<TRequest> | null,
   observer: HandlerObserver | undefined
-): NextHandler<TRequest, TResponse> {
-  if (sink === null && observer === undefined) {
-    return fallback;
-  }
-
-  return async (request, cancellationToken) => {
+): ChainNextHandler<TRequest, TResponse> {
+  return async (request, cancellationToken, additionalObserver) => {
     await sink?.(request, cancellationToken);
     const response = await fallback(request, cancellationToken);
-    observer?.('fallback');
+    combineObservers(observer, additionalObserver)?.('fallback');
     return response;
   };
 }
@@ -664,22 +676,22 @@ function composeFallback<TRequest, TResponse>(
 function observe<TRequest, TResponse>(
   name: string,
   handler: HandlerFunction<TRequest, TResponse>,
-  next: NextHandler<TRequest, TResponse>,
-  observer: HandlerObserver
-): NextHandler<TRequest, TResponse> {
-  return async (request, cancellationToken) => {
+  next: ChainNextHandler<TRequest, TResponse>,
+  observer: HandlerObserver | undefined
+): ChainNextHandler<TRequest, TResponse> {
+  return async (request, cancellationToken, additionalObserver) => {
     let delegated = false;
     const response = await handler(
       request,
       (nextRequest, nextToken) => {
         delegated = true;
-        return next(nextRequest, nextToken);
+        return next(nextRequest, nextToken, additionalObserver);
       },
       cancellationToken
     );
 
     if (!delegated) {
-      observer(name);
+      combineObservers(observer, additionalObserver)?.(name);
     }
     return response;
   };

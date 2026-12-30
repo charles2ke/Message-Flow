@@ -1,6 +1,7 @@
 import type { CancellationToken } from './CancellationToken.js';
 import type { ChainBuilder } from './ChainBuilder.js';
 import { DuplicateHandlerError } from './ChainErrors.js';
+import { typeName } from './ChainNode.js';
 import type { Handler } from './Handler.js';
 import type { NextHandler } from './NextHandler.js';
 
@@ -38,7 +39,10 @@ export type HandlerResolver<TRequest, TResponse> = (
  * What {@link defineHandler} declares about a handler.
  */
 export interface HandlerDefinition {
-  /** The unique name of the handler; defaults to the name of its class or function. */
+  /**
+   * The unique name of the handler; defaults to the name of its class or function, or its
+   * constructor name for handler objects (`inline` for object literals).
+   */
   readonly name?: string;
   /** The position of the handler; lower values run first. Defaults to 0. */
   readonly order?: number;
@@ -62,7 +66,8 @@ const definitions = new WeakMap<object, HandlerDefinition>();
 
 /**
  * Declares an exported handler class, object or function so that {@link HandlerRegistry.scan}
- * discovers it. Set an explicit name when the code is minified, since minifiers rename classes.
+ * discovers it. Set an explicit name when the code is minified, since minifiers rename classes, or
+ * when an object's constructor name is not useful.
  *
  * @param definition - the name, the order and the chain of the handler
  * @param handler - the handler to declare
@@ -157,7 +162,10 @@ export class HandlerRegistry<TRequest, TResponse> {
       const definition = definitions.get(handler);
 
       if (definition !== undefined && (definition.chain ?? 'default') === chain) {
-        this.add(definition.name ?? handler.name, handler, definition.order);
+        const name =
+          definition.name ??
+          (typeof handler === 'function' ? handler.name : typeName(handler));
+        this.add(name, handler, definition.order);
       }
     }
     return this;

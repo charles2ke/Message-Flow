@@ -1,8 +1,7 @@
 import { CancellationToken } from './CancellationToken.js';
 import type { Chain } from './Chain.js';
-import type { ChainComposer } from './ChainComposer.js';
+import type { ChainComposer, ChainNextHandler } from './ChainComposer.js';
 import type { ChainNode } from './ChainNode.js';
-import type { NextHandler } from './NextHandler.js';
 import { UnhandledRequestError } from './UnhandledRequestError.js';
 
 /**
@@ -26,7 +25,7 @@ export class ComposedChain<TRequest, TResponse>
   implements Chain<TRequest, TResponse>
 {
   private readonly _composer: ChainComposer<TRequest, TResponse>;
-  private readonly pipeline: NextHandler<TRequest, TResponse>;
+  private readonly pipeline: ChainNextHandler<TRequest, TResponse>;
   readonly count: number;
 
   /** @internal */

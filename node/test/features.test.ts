@@ -20,6 +20,7 @@ import {
   UnhandledRequestError,
   type Chain,
   type ChainMetrics,
+  type Handler,
   type NextHandler,
 } from '../src/index.js';
 
@@ -142,6 +143,65 @@ describe('Metrics', () => {
     await assert.rejects(chain.execute('a', source.token()), isCancelled);
 
     assert.deepEqual(metrics.entries, ['MessageFlow:cancelled']);
+  });
+
+  it('attributes parent responses to metrics inside a matched branch', async () => {
+    const metrics = new RecordingMetrics();
+    const chain = createChain<string, string>()
+      .useBranch(
+        (request) => request.startsWith('branch-'),
+        (branch) => branch.useMetrics(metrics, 'branch')
+      )
+      .useWhen(
+        (request) => request === 'branch-handler',
+        async () => 'parent-handler-response',
+        'parent-handler'
+      )
+      .withFallback(async (request) => `fallback:${request}`)
+      .build();
+
+    assert.equal(await chain.execute('branch-handler'), 'parent-handler-response');
+    assert.equal(await chain.execute('branch-fallback'), 'fallback:branch-fallback');
+    assert.equal(await chain.execute('other'), 'fallback:other');
+
+    assert.deepEqual(metrics.entries, [
+      'branch:parent-handler',
+      'branch:completed',
+      'branch:fallback',
+      'branch:completed',
+    ]);
+  });
+
+  it('attributes parent responses to metrics inside merged builder and chain fragments', async () => {
+    for (const built of [false, true]) {
+      const metrics = new RecordingMetrics();
+      const fragment = createChain<string, string>().useMetrics(
+        metrics,
+        built ? 'built-fragment' : 'builder-fragment'
+      );
+      const parent = createChain<string, string>()
+        .use(built ? fragment.build() : fragment)
+        .useWhen(
+          (request) => request === 'parent-handler',
+          async () => 'parent-handler-response',
+          'parent-handler'
+        )
+        .withFallback(async (request) => `fallback:${request}`)
+        .build();
+
+      assert.equal(
+        await parent.execute('parent-handler'),
+        'parent-handler-response'
+      );
+      assert.equal(await parent.execute('parent-fallback'), 'fallback:parent-fallback');
+
+      assert.deepEqual(metrics.entries, [
+        `${built ? 'built-fragment' : 'builder-fragment'}:parent-handler`,
+        `${built ? 'built-fragment' : 'builder-fragment'}:completed`,
+        `${built ? 'built-fragment' : 'builder-fragment'}:fallback`,
+        `${built ? 'built-fragment' : 'builder-fragment'}:completed`,
+      ]);
+    }
   });
 });
 
@@ -266,6 +326,26 @@ describe('Retry', () => {
     }
     assert.throws(() => new RetryOptions().getDelay(0), RangeError);
     assert.equal(new RetryOptions({ jitter: 0 }).getDelay(5000), 30_000);
+  });
+
+  it('keeps defaults for options explicitly set to undefined', () => {
+    const options = new RetryOptions({
+      maxAttempts: undefined,
+      baseDelay: undefined,
+      maxDelay: undefined,
+      backoffFactor: undefined,
+      jitter: undefined,
+      shouldRetry: undefined,
+      random: undefined,
+    });
+
+    assert.equal(options.maxAttempts, 3);
+    assert.equal(options.baseDelay, 200);
+    assert.equal(options.maxDelay, 30_000);
+    assert.equal(options.backoffFactor, 2);
+    assert.equal(options.jitter, 0.5);
+    assert.equal(options.shouldRetry(new Error('failure')), true);
+    assert.equal(options.random, Math.random);
   });
 });
 
@@ -461,6 +541,12 @@ describe('Handler registry', () => {
     nothing: null,
   };
 
+  class ObjectHandler implements Handler<number, string> {
+    handle(): Promise<string> {
+      return Promise.resolve('object-handler');
+    }
+  }
+
   it('scans the declared handlers of a chain', () => {
     const registry = new HandlerRegistry<number, string>().scan(orders, 'orders');
 
@@ -493,6 +579,19 @@ describe('Handler registry', () => {
     assert.equal(await created.execute(1), 'small');
     assert.equal(await created.execute(500), 'large');
     assert.equal(await resolved.execute(1), 'resolved');
+  });
+
+  it('defaults object handler names to their constructor name', async () => {
+    const handler = defineHandler({}, new ObjectHandler());
+    const registry = new HandlerRegistry<number, string>().scan({ handler });
+
+    assert.deepEqual(registry.registrations, [
+      { name: 'ObjectHandler', order: 0, handlerType: null },
+    ]);
+    assert.equal(
+      await registry.applyTo(createChain()).build().execute(1),
+      'object-handler'
+    );
   });
 });
 

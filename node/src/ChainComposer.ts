@@ -1,4 +1,4 @@
-import type { NextHandler } from './NextHandler.js';
+import type { CancellationToken } from './CancellationToken.js';
 
 /**
  * Receives the name of the handler that produced a response.
@@ -8,14 +8,25 @@ import type { NextHandler } from './NextHandler.js';
 export type HandlerObserver = (handlerName: string) => void;
 
 /**
+ * An internal continuation that can carry observers through a nested composition.
+ *
+ * @internal
+ */
+export type ChainNextHandler<TRequest, TResponse> = (
+  request: TRequest,
+  cancellationToken: CancellationToken,
+  observer?: HandlerObserver
+) => Promise<TResponse>;
+
+/**
  * Turns the step invoked when no handler accepted the request into an executable pipeline.
  *
  * @internal
  */
 export type ChainComposer<TRequest, TResponse> = (
-  terminal: NextHandler<TRequest, TResponse>,
+  terminal: ChainNextHandler<TRequest, TResponse>,
   observer?: HandlerObserver
-) => NextHandler<TRequest, TResponse>;
+) => ChainNextHandler<TRequest, TResponse>;
 
 /**
  * Combines two optional observers.

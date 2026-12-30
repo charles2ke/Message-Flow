@@ -18,7 +18,20 @@ public static class ChainBuilderValidationExtensions
     /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
     public static ChainBuilder<TRequest, TResponse> UseValidation<TRequest, TResponse>(
         this ChainBuilder<TRequest, TResponse> builder,
-        params IEnumerable<IValidator<TRequest>> validators)
+        params IValidator<TRequest>[] validators)
+        => builder.UseValidation(validators, (_, errors) => throw new RequestValidationException(errors));
+
+    /// <summary>
+    /// Appends a middleware that rejects invalid requests with a
+    /// <see cref="RequestValidationException"/> before they reach the remainder of the chain.
+    /// </summary>
+    /// <param name="builder">The builder to append the middleware to.</param>
+    /// <param name="validators">The validators to run.</param>
+    /// <returns>The same builder instance, for chaining.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
+    public static ChainBuilder<TRequest, TResponse> UseValidation<TRequest, TResponse>(
+        this ChainBuilder<TRequest, TResponse> builder,
+        IEnumerable<IValidator<TRequest>> validators)
         => builder.UseValidation(validators, (_, errors) => throw new RequestValidationException(errors));
 
     /// <summary>

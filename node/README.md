@@ -208,6 +208,9 @@ const chain = registry.applyTo(createChain<Order, string>()).build();
 
 `scan` reads the exports of a module you imported, not the file system, so it also works in browsers and
 bundles. `add(name, handler, order, when)` registers a handler explicitly.
+`defineHandler` also accepts handler objects and functions. An omitted name defaults to a function's
+name or an object's constructor name (`inline` for object literals); set an explicit name when that
+default is not stable or useful.
 
 `applyTo` takes a function that returns the instance of a handler class, so any container works. Build
 the chain once per request to give its handlers per-request dependencies. With

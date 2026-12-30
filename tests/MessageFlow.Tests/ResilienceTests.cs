@@ -63,6 +63,76 @@ public class ResilienceTests
     }
 
     [Fact]
+    public async Task Timeout_CancellationCallbackFailure_StillThrowsTimeout()
+    {
+        var release = new TaskCompletionSource<string>();
+        var callbackInvoked = new TaskCompletionSource();
+        var chain = Chain.Create<string, string>()
+            .UseTimeout(TimeSpan.FromMilliseconds(20))
+            .WithFallback(async (_, cancellationToken) =>
+            {
+                using var registration = cancellationToken.Register(() =>
+                {
+                    callbackInvoked.SetResult();
+                    throw new InvalidOperationException("callback failed");
+                });
+                return await release.Task;
+            })
+            .Build();
+
+        await Assert.ThrowsAsync<ChainTimeoutException>(
+            async () => await chain.ExecuteAsync("a"));
+        await callbackInvoked.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        release.SetException(new InvalidOperationException("too late"));
+    }
+
+    [Fact]
+    public async Task Timeout_BlockedCancellationCallback_DoesNotBlockResponse()
+    {
+        using var callbackEntered = new System.Threading.ManualResetEventSlim();
+        using var callbackRelease = new System.Threading.ManualResetEventSlim();
+        var execution = new TaskCompletionSource<string>();
+        var chain = Chain.Create<string, string>()
+            .UseTimeout(TimeSpan.FromMilliseconds(20))
+            .WithFallback((_, cancellationToken) =>
+            {
+                var registration = cancellationToken.Register(
+                    static state =>
+                    {
+                        var gates = (Tuple<ManualResetEventSlim, ManualResetEventSlim>)state!;
+                        gates.Item1.Set();
+                        gates.Item2.Wait();
+                    },
+                    Tuple.Create(callbackEntered, callbackRelease));
+                return new ValueTask<string>(WaitForExecutionAsync());
+
+                async Task<string> WaitForExecutionAsync()
+                {
+                    try
+                    {
+                        return await execution.Task.ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        registration.Dispose();
+                    }
+                }
+            })
+            .Build();
+
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        await Assert.ThrowsAsync<ChainTimeoutException>(
+            async () => await chain.ExecuteAsync("a"));
+        stopwatch.Stop();
+
+        Assert.True(callbackEntered.Wait(TimeSpan.FromSeconds(1)));
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(1));
+
+        callbackRelease.Set();
+        execution.SetResult("too late");
+    }
+
+    [Fact]
     public async Task Retry_CustomPredicate_DecidesWhatIsRetried()
     {
         var attempts = 0;

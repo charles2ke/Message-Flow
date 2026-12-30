@@ -51,19 +51,13 @@ public static class ChainBuilderResilienceExtensions
                 return await execution.ConfigureAwait(false);
             }
 
-            // The source is only disposed once the abandoned execution stopped using its token, and the
-            // exception of that execution is observed because nobody awaits it any more.
-            await source.CancelAsync().ConfigureAwait(false);
-            _ = execution.ContinueWith(
-                static (abandoned, state) =>
-                {
-                    _ = abandoned.Exception;
-                    ((CancellationTokenSource)state!).Dispose();
-                },
-                source,
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
+            // CancelAsync callbacks and abandoned execution can both outlive the timeout. Do not let either
+            // block the timeout response or cause disposal while callback/execution work is still using the
+            // source. Observe both outcomes and dispose only after cancellation callbacks and execution finish.
+            // CancelAsync starts cancellation immediately and returns before callback completion, so it
+            // preserves the timeout contract without waiting on blocked callbacks.
+            var cancellation = source.CancelAsync();
+            _ = DisposeAfterAbandonedWorkAsync(source, cancellation, execution);
 
             cancellationToken.ThrowIfCancellationRequested();
             throw new ChainTimeoutException(timeout);
@@ -155,4 +149,32 @@ public static class ChainBuilderResilienceExtensions
         TRequest request,
         CancellationToken cancellationToken)
         => await nextHandler(request, cancellationToken).ConfigureAwait(false);
+
+    private static async Task DisposeAfterAbandonedWorkAsync(
+        CancellationTokenSource source,
+        Task cancellation,
+        Task execution)
+    {
+        try
+        {
+            await cancellation.ConfigureAwait(false);
+        }
+        catch
+        {
+            // A cancellation callback exception belongs to abandoned work and must not escape here.
+        }
+
+        try
+        {
+            await execution.ConfigureAwait(false);
+        }
+        catch
+        {
+            // Nobody awaits abandoned execution any more, so observe its exception.
+        }
+        finally
+        {
+            source.Dispose();
+        }
+    }
 }
