@@ -504,9 +504,7 @@ class TestNotifications:
 
         asyncio.run(run())
 
-    @pytest.mark.parametrize(
-        "strategy", [PublishStrategy.PARALLEL, PublishStrategy.SEQUENTIAL_CONTINUE_ON_ERROR]
-    )
+    @pytest.mark.parametrize("strategy", list(PublishStrategy))
     def test_cancellation_takes_precedence(self, strategy):
         source = CancellationTokenSource()
 

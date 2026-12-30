@@ -90,6 +90,7 @@ export class NotificationPublisher<TNotification> {
           await handler(notification, cancellationToken);
         } catch (error: unknown) {
           if (this.strategy === 'sequential') {
+            cancellationToken.throwIfCancellationRequested();
             throw error;
           }
           failures.push(error);

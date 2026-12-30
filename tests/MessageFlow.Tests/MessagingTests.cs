@@ -80,6 +80,19 @@ public class MessagingTests
             async () => await publisher.PublishAsync(source, source.Token));
     }
 
+    [Theory]
+    [InlineData(PublishStrategy.Sequential)]
+    [InlineData(PublishStrategy.Parallel)]
+    [InlineData(PublishStrategy.SequentialContinueOnError)]
+    public async Task Publish_FailureAfterCancellation_ThrowsOperationCanceled(PublishStrategy strategy)
+    {
+        using var source = new CancellationTokenSource();
+        var publisher = new NotificationPublisher<CancellationTokenSource>([new CancelAndFailHandler()], strategy);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => await publisher.PublishAsync(source, source.Token));
+    }
+
     [Fact]
     public async Task Publish_Parallel_RunsTheHandlersConcurrently()
     {
@@ -120,6 +133,15 @@ public class MessagingTests
         {
             await notification.CancelAsync();
             cancellationToken.ThrowIfCancellationRequested();
+        }
+    }
+
+    private sealed class CancelAndFailHandler : INotificationHandler<CancellationTokenSource>
+    {
+        public async ValueTask HandleAsync(CancellationTokenSource notification, CancellationToken cancellationToken)
+        {
+            await notification.CancelAsync();
+            throw new InvalidOperationException();
         }
     }
 

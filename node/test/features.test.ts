@@ -453,7 +453,11 @@ describe('Notifications', () => {
   });
 
   it('gives precedence to the cancellation', async () => {
-    for (const strategy of ['parallel', 'sequentialContinueOnError'] as const) {
+    for (const strategy of [
+      'sequential',
+      'parallel',
+      'sequentialContinueOnError',
+    ] as const) {
       const source = new CancellationTokenSource();
       const publisher = new NotificationPublisher<string>(
         [

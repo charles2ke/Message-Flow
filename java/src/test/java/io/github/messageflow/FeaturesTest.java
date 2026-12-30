@@ -484,8 +484,7 @@ class FeaturesTest {
 
         @Test
         void cancellationTakesPrecedenceOverFailures() {
-            for (var strategy :
-                    List.of(PublishStrategy.PARALLEL, PublishStrategy.SEQUENTIAL_CONTINUE_ON_ERROR)) {
+            for (var strategy : PublishStrategy.values()) {
                 var source = new CancellationTokenSource();
                 var publisher = new NotificationPublisher<String>(List.of((notification, token) -> {
                     source.cancel();

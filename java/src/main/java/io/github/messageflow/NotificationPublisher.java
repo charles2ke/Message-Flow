@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 
 /**
@@ -91,12 +92,14 @@ public final class NotificationPublisher<T> {
                 cancellationToken.throwIfCancellationRequested();
                 var stage = Stages.invoke(() -> handler.handle(notification, cancellationToken));
 
-                return strategy == PublishStrategy.SEQUENTIAL
-                        ? stage
-                        : stage.exceptionally(failure -> {
-                            failures.add(Stages.unwrap(failure));
-                            return null;
-                        });
+                return stage.exceptionally(failure -> {
+                    if (strategy == PublishStrategy.SEQUENTIAL) {
+                        cancellationToken.throwIfCancellationRequested();
+                        throw new CompletionException(Stages.unwrap(failure));
+                    }
+                    failures.add(Stages.unwrap(failure));
+                    return null;
+                });
             });
         }
 

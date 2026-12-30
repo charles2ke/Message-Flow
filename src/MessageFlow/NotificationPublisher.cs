@@ -66,7 +66,15 @@ public sealed class NotificationPublisher<TNotification>
 
             if (_strategy == PublishStrategy.Sequential)
             {
-                await _handlers[i].HandleAsync(notification, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await _handlers[i].HandleAsync(notification, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    throw;
+                }
             }
             else
             {

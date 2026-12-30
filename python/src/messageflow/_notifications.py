@@ -92,7 +92,11 @@ class NotificationPublisher(Generic[T]):
             for handler in self._handlers:
                 token.throw_if_cancellation_requested()
                 if self._strategy is PublishStrategy.SEQUENTIAL:
-                    await handler(notification, token)
+                    try:
+                        await handler(notification, token)
+                    except Exception:
+                        token.throw_if_cancellation_requested()
+                        raise
                 else:
                     results.append(await _try_handle(handler, notification, token))
 
