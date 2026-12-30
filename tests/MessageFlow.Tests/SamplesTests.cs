@@ -1,4 +1,6 @@
 using MessageFlow.Samples;
+using Microsoft.Extensions.DependencyInjection;
+using System.Reflection;
 
 namespace MessageFlow.Tests;
 
@@ -249,6 +251,26 @@ public sealed class SamplesTests
             ],
             results);
         Assert.Contains("flowchart LR", output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task OrderPipelineSample_ScanningDoesNotRegisterManualRetryHandler()
+    {
+        var attribute = typeof(RetryHandler).GetCustomAttribute<MessageHandlerAttribute>();
+        Assert.NotNull(attribute);
+        Assert.True(attribute.Ignore);
+
+        await using var services = new ServiceCollection()
+            .AddScoped<OrderJournal>()
+            .AddMessageFlowFromAssembly(typeof(OrderPipelineSample).Assembly)
+            .AddMessageFlow<Order, string>(options => options.Configure((_, builder) => builder
+                .UseMetrics("orders")
+                .UseValidation([new OrderAmountValidator()])))
+            .BuildServiceProvider(new ServiceProviderOptions
+            {
+                ValidateScopes = true,
+                ValidateOnBuild = true,
+            });
     }
 
     [Fact]
