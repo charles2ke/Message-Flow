@@ -1,5 +1,7 @@
 # Message-Flow
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-charles2ke-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/charles2ke)
+
 A small, dependency-free **Chain of Responsibility** library for **C#, Java, Python and Node**.
 
 `MessageFlow` lets you compose an ordered set of handlers into an immutable chain. A request travels
