@@ -1,6 +1,6 @@
+using System.Reflection;
 using MessageFlow.Samples;
 using Microsoft.Extensions.DependencyInjection;
-using System.Reflection;
 
 namespace MessageFlow.Tests;
 
