@@ -409,6 +409,28 @@ class TestNotifications:
 
 
 class TestStreaming:
+    def test_closing_stream_closes_the_generator(self):
+        closed = []
+
+        async def items():
+            try:
+                yield 1
+                yield 2
+            finally:
+                closed.append(True)
+
+        async def handler(request, token):
+            return items()
+
+        async def run():
+            chain = ChainBuilder().with_fallback(handler).build()
+            result = stream(chain, None)
+            assert await result.__anext__() == 1
+            await result.aclose()
+
+        asyncio.run(run())
+        assert closed == [True]
+
     def test_empty_stream(self):
         async def empty():
             if False:

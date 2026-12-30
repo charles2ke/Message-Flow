@@ -33,7 +33,8 @@ async def stream(
     items = await chain.execute(request, token)
 
     try:
-        async for item in items:
+        # Python 3.9 does not trace the async-for exhaustion arc into finally.
+        async for item in items:  # pragma: no branch
             token.throw_if_cancellation_requested()
             yield item
     finally:
