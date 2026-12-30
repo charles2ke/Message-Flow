@@ -1,4 +1,6 @@
+using System.Reflection;
 using MessageFlow.Samples;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace MessageFlow.Tests;
 
@@ -232,6 +234,50 @@ public sealed class SamplesTests
         => Assert.Throws<ArgumentNullException>(() => DiagnosticsSample.BuildChain(null!));
 
     [Fact]
+    public async Task OrderPipelineSample_ResolvesTheDiscoveredHandlersInTheirScope()
+    {
+        await using var output = new StringWriter();
+
+        var results = await OrderPipelineSample.RunAsync(output);
+
+        Assert.Equal(
+            [
+                "order 1 accepted",
+                "stock:1",
+                "confirmation:1",
+                "order 2 needs a review",
+                "review:2",
+                "order 3 rejected: amount must be positive",
+            ],
+            results);
+        Assert.Contains("flowchart LR", output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task OrderPipelineSample_ScanningDoesNotRegisterManualRetryHandler()
+    {
+        var attribute = typeof(RetryHandler).GetCustomAttribute<MessageHandlerAttribute>();
+        Assert.NotNull(attribute);
+        Assert.True(attribute.Ignore);
+
+        await using var services = new ServiceCollection()
+            .AddScoped<OrderJournal>()
+            .AddMessageFlowFromAssembly(typeof(OrderPipelineSample).Assembly)
+            .AddMessageFlow<Order, string>(options => options.Configure((_, builder) => builder
+                .UseMetrics("orders")
+                .UseValidation([new OrderAmountValidator()])))
+            .BuildServiceProvider(new ServiceProviderOptions
+            {
+                ValidateScopes = true,
+                ValidateOnBuild = true,
+            });
+    }
+
+    [Fact]
+    public async Task OrderPipelineSample_RunAsync_RequiresOutput()
+        => await Assert.ThrowsAsync<ArgumentNullException>(async () => await OrderPipelineSample.RunAsync(null!));
+
+    [Fact]
     public async Task Program_RunAllAsync_RunsEverySample()
     {
         await using var output = new StringWriter();
@@ -247,6 +293,7 @@ public sealed class SamplesTests
         Assert.Contains("== cancellation ==", text, StringComparison.Ordinal);
         Assert.Contains("== retry ==", text, StringComparison.Ordinal);
         Assert.Contains("== diagnostics ==", text, StringComparison.Ordinal);
+        Assert.Contains("== order pipeline ==", text, StringComparison.Ordinal);
     }
 
     [Fact]

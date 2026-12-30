@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- In all four ports: middlewares for validation, metrics, timeouts, retries and circuit breaking; a handler
+  registry with ordering, conditions, discovery and duplicate detection; notifications with sequential
+  and parallel strategies; chains without a response and streamed responses; an unhandled-request sink;
+  and the export of a composition as JSON or Mermaid.
+- `MessageFlow.DependencyInjection`, an optional NuGet package registering chains and notification
+  handlers in `Microsoft.Extensions.DependencyInjection`, with assembly scanning and scoped handlers.
+  The other ports document container recipes instead.
+- A conformance suite: the scenarios in `conformance/scenarios.json` run in the tests of every port.
+- A guide for migrating from MediatR.
 - A dependency-free Python 3.9+ implementation of the core pipeline API.
 - A dependency-free Node/TypeScript implementation of the core pipeline API.
 - A GitHub Pages site with a Swagger UI playground, served by the JavaScript port in the browser.

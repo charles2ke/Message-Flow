@@ -6,6 +6,7 @@
     <Project Path="samples/MessageFlow.Samples/MessageFlow.Samples.csproj" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/MessageFlow.DependencyInjection/MessageFlow.DependencyInjection.csproj" />
     <Project Path="src/MessageFlow/MessageFlow.csproj" />
   </Folder>
   <Folder Name="/tests/">

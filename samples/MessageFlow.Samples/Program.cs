@@ -47,5 +47,8 @@ public static class Program
 
         await output.WriteLineAsync("== diagnostics ==").ConfigureAwait(false);
         await DiagnosticsSample.RunAsync(output, cancellationToken).ConfigureAwait(false);
+
+        await output.WriteLineAsync("== order pipeline ==").ConfigureAwait(false);
+        await OrderPipelineSample.RunAsync(output, cancellationToken).ConfigureAwait(false);
     }
 }

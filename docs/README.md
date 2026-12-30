@@ -7,7 +7,8 @@ UI playground for the MessageFlow API.
 ## How the playground works
 
 `public/openapi.yaml` describes a small API on top of the library — listing the supported languages,
-describing the support ticket triage chain, executing it, and composing an ad-hoc chain from a JSON
+describing the support ticket triage chain (including the composition and Mermaid diagram exported by
+the library), executing it, and composing an ad-hoc chain from a JSON
 description. The API has no server: `public/app.js` wraps `fetch`, and every request aimed at the
 playground server is routed through a real chain built with the **JavaScript port** of the library,
 which is compiled from `node/` and copied into the site as `assets/messageflow`. The router that

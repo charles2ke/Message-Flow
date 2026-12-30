@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 from typing import Generic, Optional, TypeVar
 
 from ._cancellation import CancellationToken
+from ._introspection import ChainNode, ChainNodeKind
 
 T = TypeVar("T")
 R = TypeVar("R")
@@ -51,6 +52,18 @@ class Chain(ABC, Generic[T, R]):
         Raises:
             UnhandledRequestError: No handler accepted the request and no fallback was configured.
         """
+
+    def describe(self) -> ChainNode:
+        """
+        Describe the handlers, branches and merged chains of this chain.
+
+        A custom Chain implementation is opaque, so by default it is described as a single node of
+        kind EXTERNAL.
+
+        Returns:
+            The composition of the chain.
+        """
+        return ChainNode(type(self).__name__, ChainNodeKind.EXTERNAL)
 
     @staticmethod
     def create() -> "ChainBuilder[T, R]":  # noqa: F821

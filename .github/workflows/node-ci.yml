@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths:
       - "node/**"
+      - "conformance/**"
       - ".github/workflows/node-ci.yml"
   pull_request:
     branches: [main]
     paths:
       - "node/**"
+      - "conformance/**"
       - ".github/workflows/node-ci.yml"
   workflow_dispatch:
 

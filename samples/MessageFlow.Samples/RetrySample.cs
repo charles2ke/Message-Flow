@@ -6,6 +6,7 @@ namespace MessageFlow.Samples;
 /// A custom <see cref="IHandler{TRequest, TResponse}"/> that retries the rest of the chain.
 /// </summary>
 /// <param name="maxAttempts">The maximum number of attempts, including the first one.</param>
+[MessageHandler(Ignore = true)]
 public sealed class RetryHandler(int maxAttempts) : IHandler<string, string>
 {
     /// <inheritdoc />

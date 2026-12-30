@@ -7,8 +7,13 @@ export class CancellationTokenSource {
   private readonly cancelled = { value: false };
   private readonly _token: CancellationToken;
 
-  constructor() {
-    this._token = CancellationToken['createFromSource'](this.cancelled);
+  /**
+   * Creates a source.
+   *
+   * @param parent - a token whose cancellation also cancels the token of this source
+   */
+  constructor(parent: CancellationToken | null = null) {
+    this._token = CancellationToken['createFromSource'](this.cancelled, parent);
   }
 
   /**

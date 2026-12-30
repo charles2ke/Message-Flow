@@ -1,16 +1,59 @@
 import { CancellationToken } from './CancellationToken.js';
+import { CancellationTokenSource } from './CancellationTokenSource.js';
 import type { Chain } from './Chain.js';
+import {
+  type ChainNextHandler,
+  combineObservers,
+  type ChainComposer,
+  type HandlerObserver,
+} from './ChainComposer.js';
 import { ChainDiagnostics } from './ChainDiagnostics.js';
+import {
+  ChainTimeoutError,
+  RequestValidationError,
+  isCancellation,
+  type ValidationError,
+} from './ChainErrors.js';
 import { ChainLogLevel } from './ChainLogLevel.js';
 import type { ChainLogger } from './ChainLogger.js';
+import type { ChainMetrics, ChainOutcome } from './ChainMetrics.js';
+import {
+  createNode,
+  typeName,
+  type ChainNode,
+  type ChainNodeKind,
+} from './ChainNode.js';
 import type { ChainTracer } from './ChainTracer.js';
-import { ComposedChain } from './ComposedChain.js';
+import type { CircuitBreaker } from './CircuitBreaker.js';
+import { ComposedChain, type UnhandledSink } from './ComposedChain.js';
 import type { Handler } from './Handler.js';
 import type { NextHandler } from './NextHandler.js';
+import { RetryOptions } from './RetryOptions.js';
+import { MAX_DELAY, now, schedule } from './timers.js';
+import { UnhandledRequestError } from './UnhandledRequestError.js';
 
-type Composer<TRequest, TResponse> = (
-  terminal: NextHandler<TRequest, TResponse>
-) => NextHandler<TRequest, TResponse>;
+/**
+ * Returns the errors of a request, or an empty array when it is valid.
+ *
+ * @typeParam TRequest - the type of the request flowing through the chain
+ */
+export type Validator<TRequest> = (
+  request: TRequest,
+  cancellationToken: CancellationToken
+) => Promise<readonly ValidationError[]>;
+
+type HandlerFunction<TRequest, TResponse> = (
+  request: TRequest,
+  next: NextHandler<TRequest, TResponse>,
+  cancellationToken: CancellationToken
+) => Promise<TResponse>;
+
+interface Step<TRequest, TResponse> {
+  readonly node: ChainNode;
+  readonly compose: ChainComposer<TRequest, TResponse>;
+  /** Observes the steps registered after this one. */
+  readonly observer?: HandlerObserver;
+}
 
 /**
  * Builds an immutable {@link Chain} from an ordered set of handlers.
@@ -19,59 +62,64 @@ type Composer<TRequest, TResponse> = (
  * @typeParam TResponse - the type of the response produced by the chain
  */
 export class ChainBuilder<TRequest, TResponse> {
-  private readonly steps: Composer<TRequest, TResponse>[] = [];
+  private readonly steps: Step<TRequest, TResponse>[] = [];
   private fallback: NextHandler<TRequest, TResponse> | null = null;
+  private unhandledSink: UnhandledSink<TRequest> | null = null;
 
   /**
    * Appends a handler to the end of the chain.
    *
    * @param handler - the handler to append (a Handler object or a plain function)
+   * @param name - the name identifying the handler in {@link describeChain} and in the metrics;
+   * defaults to the name of its class or function. Merged builders and chains are not renamed.
    * @returns the same builder instance, for chaining
    * @throws {TypeError} `handler` is `null` or `undefined`
    */
   use(
     handler:
       | Handler<TRequest, TResponse>
-      | ((
-          request: TRequest,
-          next: NextHandler<TRequest, TResponse>,
-          cancellationToken: CancellationToken
-        ) => Promise<TResponse>)
+      | HandlerFunction<TRequest, TResponse>
       | ChainBuilder<TRequest, TResponse>
-      | Chain<TRequest, TResponse>
+      | Chain<TRequest, TResponse>,
+    name?: string
   ): this {
     if (handler === null || handler === undefined) {
       throw new TypeError('handler must not be null or undefined');
     }
 
     if (handler instanceof ChainBuilder) {
-      this.steps.push(handler.createComposer());
+      this.steps.push({
+        node: handler.describe(),
+        compose: handler.createComposer(),
+      });
       return this;
     }
 
     if (this.isChain(handler)) {
       if (handler instanceof ComposedChain) {
-        this.steps.push(handler.composer());
-      } else {
-        this.steps.push((_terminal) => (request, cancellationToken) =>
-          handler.execute(request, cancellationToken)
-        );
+        this.steps.push({
+          node: handler.description,
+          compose: handler.composer(),
+        });
+        return this;
       }
-      return this;
+
+      return this.add(
+        name ?? typeName(handler),
+        'external',
+        (request, _next, cancellationToken) =>
+          handler.execute(request, cancellationToken)
+      );
     }
 
-    const handlerFn = this.isHandlerObject(handler)
-      ? (
-          request: TRequest,
-          next: NextHandler<TRequest, TResponse>,
-          cancellationToken: CancellationToken
-        ) => handler.handle(request, next, cancellationToken)
-      : handler;
-
-    this.steps.push((nextHandler) => (request, cancellationToken) =>
-      handlerFn(request, nextHandler, cancellationToken)
-    );
-    return this;
+    return this.isHandlerObject(handler)
+      ? this.add(
+          name ?? typeName(handler),
+          'handler',
+          (request, next, cancellationToken) =>
+            handler.handle(request, next, cancellationToken)
+        )
+      : this.add(name ?? (handler.name || 'inline'), 'handler', handler);
   }
 
   /**
@@ -80,12 +128,14 @@ export class ChainBuilder<TRequest, TResponse> {
    *
    * @param predicate - decides whether the handler is responsible for the request
    * @param handler - produces the response for accepted requests
+   * @param name - the name identifying the handler in {@link describeChain} and in the metrics
    * @returns the same builder instance, for chaining
    * @throws {TypeError} `predicate` or `handler` is `null` or `undefined`
    */
   useWhen(
     predicate: (request: TRequest) => boolean,
-    handler: NextHandler<TRequest, TResponse>
+    handler: NextHandler<TRequest, TResponse>,
+    name = 'when'
   ): this {
     if (predicate === null || predicate === undefined) {
       throw new TypeError('predicate must not be null or undefined');
@@ -94,7 +144,7 @@ export class ChainBuilder<TRequest, TResponse> {
       throw new TypeError('handler must not be null or undefined');
     }
 
-    return this.use((request, next, cancellationToken) =>
+    return this.add(name, 'handler', (request, next, cancellationToken) =>
       predicate(request)
         ? handler(request, cancellationToken)
         : next(request, cancellationToken)
@@ -114,12 +164,14 @@ export class ChainBuilder<TRequest, TResponse> {
    *
    * @param predicate - decides whether the request enters the branch
    * @param configure - adds the handlers of the branch to the supplied builder
+   * @param name - the name identifying the branch in {@link describeChain}
    * @returns the same builder instance, for chaining
    * @throws {TypeError} `predicate` or `configure` is `null` or `undefined`
    */
   useBranch(
     predicate: (request: TRequest) => boolean,
-    configure: (builder: ChainBuilder<TRequest, TResponse>) => void
+    configure: (builder: ChainBuilder<TRequest, TResponse>) => void,
+    name = 'branch'
   ): this {
     if (predicate === null || predicate === undefined) {
       throw new TypeError('predicate must not be null or undefined');
@@ -132,12 +184,15 @@ export class ChainBuilder<TRequest, TResponse> {
     configure(branch);
     const branchComposer = branch.createComposer();
 
-    this.steps.push((nextHandler) => {
-      const branchPipeline = branchComposer(nextHandler);
-      return (request, cancellationToken) =>
-        predicate(request)
-          ? branchPipeline(request, cancellationToken)
-          : nextHandler(request, cancellationToken);
+    this.steps.push({
+      node: branch.describe(name, 'branch'),
+      compose: (nextHandler, observer) => {
+        const branchPipeline = branchComposer(nextHandler, observer);
+        return (request, cancellationToken, additionalObserver) =>
+          predicate(request)
+            ? branchPipeline(request, cancellationToken, additionalObserver)
+            : nextHandler(request, cancellationToken, additionalObserver);
+      },
     });
 
     return this;
@@ -172,7 +227,7 @@ export class ChainBuilder<TRequest, TResponse> {
       throw new TypeError('chainName must not be null or undefined');
     }
 
-    return this.use(async (request, next, cancellationToken) => {
+    return this.add('logging', 'middleware', async (request, next, cancellationToken) => {
       if (logger.isEnabled(level)) {
         logger.log(level, `Executing chain ${chainName}.`, null);
       }
@@ -234,7 +289,7 @@ export class ChainBuilder<TRequest, TResponse> {
       throw new TypeError('spanName must not be empty');
     }
 
-    return this.use(async (request, next, cancellationToken) => {
+    return this.add('tracing', 'middleware', async (request, next, cancellationToken) => {
       const span = tracer.startSpan(spanName, requestType, responseType);
 
       if (span === null || span === undefined) {
@@ -252,6 +307,225 @@ export class ChainBuilder<TRequest, TResponse> {
         span.close();
       }
     });
+  }
+
+  /**
+   * Appends a middleware that records the metrics of the remainder of the chain.
+   *
+   * Every request is recorded with its outcome and duration, and every response with the name of the
+   * handler that produced it. When used in a branch or merged fragment, it also observes responses
+   * from the parent continuation reached by fall-through. The request itself is never recorded.
+   *
+   * @param metrics - receives the measurements
+   * @param chainName - the name identifying the chain
+   * @returns the same builder instance, for chaining
+   * @throws {TypeError} any argument is `null` or `undefined`
+   */
+  useMetrics(
+    metrics: ChainMetrics,
+    chainName: string = ChainDiagnostics.TRACER_NAME
+  ): this {
+    if (metrics === null || metrics === undefined) {
+      throw new TypeError('metrics must not be null or undefined');
+    }
+    if (chainName === null) {
+      throw new TypeError('chainName must not be null or undefined');
+    }
+
+    return this.add(
+      'metrics',
+      'middleware',
+      async (request, next, cancellationToken) => {
+        const startedAt = now();
+        let outcome: ChainOutcome = 'completed';
+
+        try {
+          return await next(request, cancellationToken);
+        } catch (error: unknown) {
+          if (error instanceof UnhandledRequestError) {
+            outcome = 'unhandled';
+          } else {
+            outcome = isCancellation(error) ? 'cancelled' : 'failed';
+          }
+          throw error;
+        } finally {
+          metrics.recordRequest(chainName, outcome, now() - startedAt);
+        }
+      },
+      (handlerName) => metrics.recordHandled(chainName, handlerName)
+    );
+  }
+
+  /**
+   * Appends a middleware that stops invalid requests before the remainder of the chain.
+   *
+   * Every validator runs, in order, and their errors are aggregated.
+   *
+   * @param validators - return the errors of the request, empty when it is valid
+   * @param onInvalid - creates the response of an invalid request from its errors; without it, the
+   * chain rejects with {@link RequestValidationError}
+   * @returns the same builder instance, for chaining
+   * @throws {TypeError} a validator is not a function
+   */
+  useValidation(
+    validators: Iterable<Validator<TRequest>>,
+    onInvalid?: (
+      request: TRequest,
+      errors: readonly ValidationError[]
+    ) => TResponse
+  ): this {
+    const snapshot = [...validators];
+    if (!snapshot.every((validator) => typeof validator === 'function')) {
+      throw new TypeError('validators must be functions');
+    }
+
+    return this.add(
+      'validation',
+      'middleware',
+      async (request, next, cancellationToken) => {
+        const errors: ValidationError[] = [];
+        for (const validator of snapshot) {
+          errors.push(...(await validator(request, cancellationToken)));
+        }
+
+        if (errors.length === 0) {
+          return next(request, cancellationToken);
+        }
+        if (onInvalid === undefined) {
+          throw new RequestValidationError(errors);
+        }
+        return onInvalid(request, errors);
+      }
+    );
+  }
+
+  /**
+   * Appends a middleware that rejects with {@link ChainTimeoutError} when the remainder of the chain
+   * takes too long.
+   *
+   * When the timeout elapses the token received by the remainder of the chain is cancelled. A
+   * handler that ignores its token is abandoned: it keeps running and its outcome is discarded. A
+   * handler that blocks the event loop cannot be timed out. Register the retry before the timeout to
+   * limit each attempt, or after it to limit all the attempts together.
+   *
+   * @param timeoutMs - the time the remainder of the chain has to complete, in milliseconds
+   * @returns the same builder instance, for chaining
+   * @throws {RangeError} `timeoutMs` is not positive or exceeds what a timer supports (24.8 days)
+   */
+  useTimeout(timeoutMs: number): this {
+    if (!(timeoutMs > 0 && timeoutMs <= MAX_DELAY)) {
+      throw new RangeError(`timeoutMs must be between 0 and ${MAX_DELAY}`);
+    }
+
+    return this.add(
+      'timeout',
+      'middleware',
+      async (request, next, cancellationToken) => {
+        const source = new CancellationTokenSource(cancellationToken);
+        let cancelTimer = (): void => {};
+        const elapsed = new Promise<never>((_resolve, reject) => {
+          cancelTimer = schedule(() => {
+            source.cancel();
+            reject(new ChainTimeoutError(timeoutMs));
+          }, timeoutMs);
+        });
+
+        try {
+          return await Promise.race([next(request, source.token()), elapsed]);
+        } finally {
+          cancelTimer();
+        }
+      }
+    );
+  }
+
+  /**
+   * Appends a middleware that executes the remainder of the chain again when it fails.
+   *
+   * The last failure is thrown unchanged. Nothing is retried once the token is cancelled; a token
+   * cancelled during a delay is noticed when the delay ends. The handlers after the middleware can
+   * run several times for one request, so they must be idempotent.
+   *
+   * @param options - the options; defaults to three attempts
+   * @returns the same builder instance, for chaining
+   */
+  useRetry(options: RetryOptions = new RetryOptions()): this {
+    return this.add(
+      'retry',
+      'middleware',
+      async (request, next, cancellationToken) => {
+        for (let attempt = 1; ; attempt++) {
+          try {
+            return await next(request, cancellationToken);
+          } catch (error: unknown) {
+            if (
+              attempt >= options.maxAttempts ||
+              cancellationToken.isCancellationRequested() ||
+              !options.shouldRetry(error)
+            ) {
+              throw error;
+            }
+          }
+
+          await new Promise<void>((resolve) => {
+            schedule(resolve, options.getDelay(attempt));
+          });
+          cancellationToken.throwIfCancellationRequested();
+        }
+      }
+    );
+  }
+
+  /**
+   * Appends a middleware that rejects with {@link CircuitOpenError} while the circuit is open.
+   *
+   * @param circuitBreaker - the breaker, shared by every chain calling the same dependency
+   * @returns the same builder instance, for chaining
+   * @throws {TypeError} `circuitBreaker` is `null` or `undefined`
+   */
+  useCircuitBreaker(circuitBreaker: CircuitBreaker): this {
+    if (circuitBreaker === null || circuitBreaker === undefined) {
+      throw new TypeError('circuitBreaker must not be null or undefined');
+    }
+
+    return this.add(
+      'circuitBreaker',
+      'middleware',
+      async (request, next, cancellationToken) => {
+        const permit = circuitBreaker.enter();
+        let response: TResponse;
+        try {
+          response = await next(request, cancellationToken);
+        } catch (error: unknown) {
+          circuitBreaker.fail(permit, error);
+          throw error;
+        }
+        circuitBreaker.succeed(permit);
+        return response;
+      }
+    );
+  }
+
+  /**
+   * Sets the sink observing every request no handler accepted, for example a dead-letter queue.
+   *
+   * The sink runs before the fallback, or before {@link UnhandledRequestError} is thrown when there
+   * is none, and does not change the outcome. A failure of the sink propagates, so a request is
+   * never dropped silently. When the chain is merged into another one without a fallback of its own,
+   * its unhandled requests flow to the parent chain and are therefore reported to the sink of the
+   * parent instead.
+   *
+   * @param sink - observes the request
+   * @returns the same builder instance, for chaining
+   * @throws {TypeError} `sink` is `null` or `undefined`
+   */
+  withUnhandledSink(sink: UnhandledSink<TRequest>): this {
+    if (sink === null || sink === undefined) {
+      throw new TypeError('sink must not be null or undefined');
+    }
+
+    this.unhandledSink = sink;
+    return this;
   }
 
   /**
@@ -277,7 +551,44 @@ export class ChainBuilder<TRequest, TResponse> {
    * @returns the composed chain
    */
   build(): Chain<TRequest, TResponse> {
-    return new ComposedChain(this.createComposer(), this.steps.length);
+    return new ComposedChain(
+      this.createComposer(),
+      this.steps.length,
+      this.describe(),
+      this.unhandledSink
+    );
+  }
+
+  /** Appends a step; `handlerObserver` observes the steps registered after it. */
+  private add(
+    name: string,
+    kind: ChainNodeKind,
+    handler: HandlerFunction<TRequest, TResponse>,
+    handlerObserver?: HandlerObserver
+  ): this {
+    this.steps.push({
+      node: createNode(name, kind),
+      compose: (next, observer) => {
+        const observed = observe(name, handler, next, observer);
+        return observer === undefined
+          ? (request, cancellationToken, additionalObserver) =>
+              additionalObserver === undefined
+                ? handler(request, next, cancellationToken)
+                : observed(request, cancellationToken, additionalObserver)
+          : observed;
+      },
+      observer: handlerObserver,
+    });
+    return this;
+  }
+
+  private describe(name = 'chain', kind: ChainNodeKind = 'chain'): ChainNode {
+    return createNode(
+      name,
+      kind,
+      this.fallback !== null,
+      this.steps.map((step) => step.node)
+    );
   }
 
   /**
@@ -287,16 +598,38 @@ export class ChainBuilder<TRequest, TResponse> {
    * @internal
    * @returns the open composition of the configured handlers
    */
-  private createComposer(): Composer<TRequest, TResponse> {
+  private createComposer(): ChainComposer<TRequest, TResponse> {
     const snapshot = [...this.steps];
     const snapshotFallback = this.fallback;
+    const snapshotSink = this.unhandledSink;
 
-    return (terminal) => {
-      let pipeline: NextHandler<TRequest, TResponse> =
-        snapshotFallback ?? terminal;
+    return (terminal, observer) => {
+      // An observer only sees the steps registered after it, so the observers accumulate from the
+      // first step to the last one before composing in the opposite direction.
+      const observers: (HandlerObserver | undefined)[] = [];
+      let last = observer;
+      let localLast: HandlerObserver | undefined;
+      for (const step of snapshot) {
+        observers.push(last);
+        last = combineObservers(last, step.observer);
+        localLast = combineObservers(localLast, step.observer);
+      }
+
+      const localObserver = localLast;
+      let pipeline: ChainNextHandler<TRequest, TResponse> =
+        snapshotFallback === null
+          ? localObserver === undefined
+            ? terminal
+            : (request, cancellationToken, additionalObserver) =>
+                terminal(
+                  request,
+                  cancellationToken,
+                  combineObservers(localObserver, additionalObserver)
+                )
+          : composeFallback(snapshotFallback, snapshotSink, last);
 
       for (let i = snapshot.length - 1; i >= 0; i--) {
-        pipeline = snapshot[i](pipeline);
+        pipeline = snapshot[i].compose(pipeline, observers[i]);
       }
 
       return pipeline;
@@ -323,6 +656,45 @@ export class ChainBuilder<TRequest, TResponse> {
       'count' in value
     );
   }
+}
+
+/** Reports the requests reaching the fallback to the sink and to the observer. */
+function composeFallback<TRequest, TResponse>(
+  fallback: NextHandler<TRequest, TResponse>,
+  sink: UnhandledSink<TRequest> | null,
+  observer: HandlerObserver | undefined
+): ChainNextHandler<TRequest, TResponse> {
+  return async (request, cancellationToken, additionalObserver) => {
+    await sink?.(request, cancellationToken);
+    const response = await fallback(request, cancellationToken);
+    combineObservers(observer, additionalObserver)?.('fallback');
+    return response;
+  };
+}
+
+/** Reports the handler as the one that produced the response unless it delegated. */
+function observe<TRequest, TResponse>(
+  name: string,
+  handler: HandlerFunction<TRequest, TResponse>,
+  next: ChainNextHandler<TRequest, TResponse>,
+  observer: HandlerObserver | undefined
+): ChainNextHandler<TRequest, TResponse> {
+  return async (request, cancellationToken, additionalObserver) => {
+    let delegated = false;
+    const response = await handler(
+      request,
+      (nextRequest, nextToken) => {
+        delegated = true;
+        return next(nextRequest, nextToken, additionalObserver);
+      },
+      cancellationToken
+    );
+
+    if (!delegated) {
+      combineObservers(observer, additionalObserver)?.(name);
+    }
+    return response;
+  };
 }
 
 function elapsed(timestamp: number): string {

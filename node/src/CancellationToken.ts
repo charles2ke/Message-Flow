@@ -7,7 +7,10 @@
 export class CancellationToken {
   private static readonly NONE = new CancellationToken(null);
 
-  private constructor(private readonly cancelled: { value: boolean } | null) {}
+  private constructor(
+    private readonly cancelled: { value: boolean } | null,
+    private readonly parent: CancellationToken | null = null
+  ) {}
 
   /**
    * Returns a token that is never cancelled.
@@ -24,7 +27,10 @@ export class CancellationToken {
    * @returns `true` when the source of this token was cancelled
    */
   isCancellationRequested(): boolean {
-    return this.cancelled !== null && this.cancelled.value;
+    return (
+      (this.cancelled !== null && this.cancelled.value) ||
+      (this.parent !== null && this.parent.isCancellationRequested())
+    );
   }
 
   /**
@@ -41,7 +47,10 @@ export class CancellationToken {
   }
 
   /** @internal */
-  static createFromSource(cancelled: { value: boolean }): CancellationToken {
-    return new CancellationToken(cancelled);
+  static createFromSource(
+    cancelled: { value: boolean },
+    parent: CancellationToken | null
+  ): CancellationToken {
+    return new CancellationToken(cancelled, parent);
   }
 }

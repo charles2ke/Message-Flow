@@ -13,12 +13,13 @@ questions without a support ticket.
 | Question | Answer |
 | --- | --- |
 | Licence | Apache-2.0 for every port, no dual licensing, no CLA required |
-| Runtime dependencies | None, in all four ports |
+| Runtime dependencies | None in the core library of all four ports; the optional `MessageFlow.DependencyInjection` NuGet package depends on `Microsoft.Extensions.DependencyInjection.Abstractions` |
 | Supported runtimes | .NET 8 and .NET 10, Java 17+, Python 3.9+, Node 20+ |
 | Network access at runtime | None |
 | Telemetry | None; observability is opt-in and writes only to sinks you provide |
 | Persistence | None; no files, no configuration, no environment variables |
-| Native code / P-Invoke / reflection | None |
+| Native code / P-Invoke | None |
+| Reflection | Only when the application opts in to handler discovery |
 | Thread safety | A built chain is immutable and safe to share across threads |
 | Test coverage gate | 100% line/branch/method for C#, 100% coverage with branch measurement for Python; Java and Node have no enforced coverage gate |
 | Source of truth | This repository; releases are built only by GitHub Actions from a `v*` tag |
@@ -33,8 +34,9 @@ field); Python's package metadata uses the text license field `Apache-2.0`, and 
 license name/URL pair (`Apache License, Version 2.0`) rather than an SPDX identifier, so a scanner
 that only understands SPDX expressions may need a manual mapping for the Java artifact.
 
-Because no port has runtime dependencies, adopting MessageFlow introduces exactly one licence into
-your dependency graph. The development-time dependencies (xUnit, JUnit, pytest, ruff, TypeScript and
+Because the core library of every port has no runtime dependencies, adopting it introduces exactly one
+licence into your dependency graph. The optional `MessageFlow.DependencyInjection` package adds the
+MIT-licensed `Microsoft.Extensions.DependencyInjection.Abstractions`. The development-time dependencies (xUnit, JUnit, pytest, ruff, TypeScript and
 the GitHub Actions used in CI) are never shipped to consumers and are visible in
 `tests/`, `java/pom.xml`, `python/pyproject.toml`, `node/package.json` and `.github/workflows/`.
 
@@ -49,7 +51,7 @@ users, identifiers or personal data of its own. Whether a deployment acts as a G
 processor depends entirely on how the application built with the library uses and configures it;
 the library itself does not process personal data and does not determine that role.
 
-Two optional decorators emit information, and both are off unless you enable them:
+Three optional decorators emit information, and all are off unless you enable them:
 
 - `UseLogging` writes a plain text message — the chain name (source and destination type names) and
   the elapsed time on start/completion, or the exception on failure — to the `IChainLogger` (or
@@ -59,6 +61,11 @@ Two optional decorators emit information, and both are off unless you enable the
   subscribes listeners/exporters to it, it does not supply the source itself. The other ports accept
   a caller-supplied tracer interface instead. Either way, spans reach only the exporters you
   configure.
+- `UseMetrics` records counts, durations, outcomes and handler names, never the request. The C# port
+  uses the meter `ChainDiagnostics.MeterName`; the other ports call an interface you implement.
+
+`WithUnhandledSink` passes the unhandled request itself to your callback, so what it stores is covered by
+your own retention rules.
 
 Handler exceptions propagate unchanged. If your requests carry regulated data, redact it in your own
 handlers or log sinks before it reaches an exception message.
@@ -66,8 +73,11 @@ handlers or log sinks before it reaches an exception message.
 ## Operational characteristics
 
 - **Deterministic composition.** A pipeline is composed once at `Build()`; executing a request is a
-  delegate invocation with no allocation for chain traversal and no locking.
-- **No hidden concurrency.** The library never starts threads, timers or background work. Async
+  delegate invocation with no allocation for chain traversal and no locking. The optional
+  middlewares do more work per request, and a circuit breaker takes a short lock.
+- **No hidden concurrency.** The core pipeline never starts threads, timers or background work. The
+  exceptions are opt-in: `UseTimeout` and `UseRetry` use timers, and parallel notifications run their
+  handlers concurrently. A handler that ignores cancellation continues after a timeout. Async
   continuations run on the scheduler your application already uses.
 - **Cancellation.** Every execution path propagates the cancellation token so requests can be shed
   under load or at shutdown.
@@ -75,8 +85,9 @@ handlers or log sinks before it reaches an exception message.
   internal mirror (Artifactory, Nexus, Azure Artifacts, an internal PyPI or npm proxy) needs no
   additional feeds. Nothing phones home at build or run time.
 - **FIPS and hardened runtimes.** No cryptography is used, so the library imposes no constraint on a
-  FIPS-validated runtime, and it runs unchanged under trimming, AOT, or a restricted security
-  manager because it uses no reflection or dynamic code generation.
+  FIPS-validated runtime, and the core pipeline uses no reflection or dynamic code generation, so it
+  suits trimming, AOT and restricted security managers. Handler discovery is the exception: it uses
+  reflection and should be replaced by explicit registration in those environments.
 - **Determinism of builds.** The .NET package is built with `Deterministic`,
   `ContinuousIntegrationBuild` and SourceLink, and ships a symbol package, so a binary can be mapped
   back to the exact commit it was built from.

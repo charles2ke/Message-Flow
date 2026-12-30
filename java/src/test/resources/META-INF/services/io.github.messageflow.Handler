@@ -1,0 +1,3 @@
+io.github.messageflow.FeaturesTest$LargeOrderHandler
+io.github.messageflow.FeaturesTest$SmallOrderHandler
+io.github.messageflow.FeaturesTest$UndeclaredHandler

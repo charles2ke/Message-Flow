@@ -1,0 +1,1183 @@
+{
+  "scenarios": [
+    {
+      "name": "the first handler accepting the request wins",
+      "chain": {
+        "steps": [
+          {
+            "type": "handler",
+            "name": "a",
+            "accepts": "a",
+            "response": "A"
+          },
+          {
+            "type": "handler",
+            "name": "ab",
+            "accepts": "ab",
+            "response": "AB"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "ab",
+          "response": "A",
+          "trace": [
+            "a"
+          ]
+        },
+        {
+          "input": "x",
+          "error": "unhandled",
+          "trace": [
+            "a",
+            "ab"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the fallback answers requests no handler accepted",
+      "chain": {
+        "steps": [
+          {
+            "type": "handler",
+            "name": "a",
+            "accepts": "a",
+            "response": "A"
+          }
+        ],
+        "fallback": "F"
+      },
+      "requests": [
+        {
+          "input": "x",
+          "response": "F",
+          "trace": [
+            "a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an empty chain is unhandled",
+      "chain": {
+        "steps": []
+      },
+      "requests": [
+        {
+          "input": "x",
+          "error": "unhandled",
+          "trace": []
+        }
+      ],
+      "composition": {
+        "name": "chain",
+        "kind": "chain",
+        "hasFallback": false,
+        "children": []
+      },
+      "mermaid": "flowchart LR\n  request([\"request\"])\n  unhandled([\"unhandled\"])\n  request --> unhandled\n"
+    },
+    {
+      "name": "a middleware wraps the remainder of the chain",
+      "chain": {
+        "steps": [
+          {
+            "type": "middleware",
+            "name": "m",
+            "prefix": "m:"
+          },
+          {
+            "type": "handler",
+            "name": "a",
+            "accepts": "a",
+            "response": "A"
+          }
+        ],
+        "fallback": "F"
+      },
+      "requests": [
+        {
+          "input": "a",
+          "response": "m:A",
+          "trace": [
+            "m",
+            "a"
+          ]
+        },
+        {
+          "input": "x",
+          "response": "m:F",
+          "trace": [
+            "m",
+            "a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a conditional handler only runs for matching requests",
+      "chain": {
+        "steps": [
+          {
+            "type": "when",
+            "name": "w",
+            "accepts": "a",
+            "response": "W"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "a",
+          "response": "W",
+          "trace": [
+            "w"
+          ]
+        },
+        {
+          "input": "x",
+          "error": "unhandled",
+          "trace": []
+        }
+      ]
+    },
+    {
+      "name": "a branch falls through to the parent chain",
+      "chain": {
+        "steps": [
+          {
+            "type": "branch",
+            "name": "b",
+            "accepts": "b",
+            "chain": {
+              "steps": [
+                {
+                  "type": "handler",
+                  "name": "b1",
+                  "accepts": "b1",
+                  "response": "B1"
+                }
+              ]
+            }
+          },
+          {
+            "type": "handler",
+            "name": "rest",
+            "accepts": "b",
+            "response": "R"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "b1",
+          "response": "B1",
+          "trace": [
+            "b1"
+          ]
+        },
+        {
+          "input": "b2",
+          "response": "R",
+          "trace": [
+            "b1",
+            "rest"
+          ]
+        },
+        {
+          "input": "x",
+          "error": "unhandled",
+          "trace": [
+            "rest"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the fallback of a branch answers instead of the parent chain",
+      "chain": {
+        "steps": [
+          {
+            "type": "branch",
+            "name": "b",
+            "accepts": "b",
+            "chain": {
+              "steps": [],
+              "fallback": "BF"
+            }
+          },
+          {
+            "type": "handler",
+            "name": "rest",
+            "accepts": "b",
+            "response": "R"
+          }
+        ],
+        "fallback": "F"
+      },
+      "requests": [
+        {
+          "input": "b",
+          "response": "BF",
+          "trace": []
+        },
+        {
+          "input": "x",
+          "response": "F",
+          "trace": [
+            "rest"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a merged chain falls through unless it has a fallback",
+      "chain": {
+        "steps": [
+          {
+            "type": "merge",
+            "chain": {
+              "steps": [
+                {
+                  "type": "handler",
+                  "name": "a",
+                  "accepts": "a",
+                  "response": "A"
+                }
+              ]
+            }
+          },
+          {
+            "type": "merge",
+            "chain": {
+              "steps": [
+                {
+                  "type": "handler",
+                  "name": "b",
+                  "accepts": "b",
+                  "response": "B"
+                }
+              ],
+              "fallback": "MF"
+            }
+          },
+          {
+            "type": "handler",
+            "name": "never",
+            "accepts": "",
+            "response": "N"
+          }
+        ],
+        "fallback": "F"
+      },
+      "requests": [
+        {
+          "input": "a",
+          "response": "A",
+          "trace": [
+            "a"
+          ]
+        },
+        {
+          "input": "b",
+          "response": "B",
+          "trace": [
+            "a",
+            "b"
+          ]
+        },
+        {
+          "input": "x",
+          "response": "MF",
+          "trace": [
+            "a",
+            "b"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the unhandled sink observes the request before the fallback",
+      "chain": {
+        "steps": [
+          {
+            "type": "handler",
+            "name": "a",
+            "accepts": "a",
+            "response": "A"
+          }
+        ],
+        "fallback": "F",
+        "unhandledSink": true
+      },
+      "requests": [
+        {
+          "input": "a",
+          "response": "A",
+          "unhandled": []
+        },
+        {
+          "input": "x",
+          "response": "F",
+          "unhandled": [
+            "x"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the unhandled sink observes the request before the failure",
+      "chain": {
+        "steps": [
+          {
+            "type": "handler",
+            "name": "a",
+            "accepts": "a",
+            "response": "A"
+          }
+        ],
+        "unhandledSink": true
+      },
+      "requests": [
+        {
+          "input": "x",
+          "error": "unhandled",
+          "unhandled": [
+            "x"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "validation aggregates the errors and short-circuits",
+      "chain": {
+        "steps": [
+          {
+            "type": "validation",
+            "rules": [
+              {
+                "field": "text",
+                "message": "no !",
+                "forbids": "!"
+              },
+              {
+                "field": "",
+                "message": "no ?",
+                "forbids": "?"
+              }
+            ]
+          },
+          {
+            "type": "handler",
+            "name": "a",
+            "accepts": "",
+            "response": "A"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "fine",
+          "response": "A",
+          "trace": [
+            "a"
+          ]
+        },
+        {
+          "input": "!?",
+          "error": "validation",
+          "trace": [],
+          "errors": [
+            {
+              "field": "text",
+              "message": "no !"
+            },
+            {
+              "field": "",
+              "message": "no ?"
+            }
+          ]
+        },
+        {
+          "input": "?",
+          "error": "validation",
+          "trace": [],
+          "errors": [
+            {
+              "field": "",
+              "message": "no ?"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "validation can answer with a response",
+      "chain": {
+        "steps": [
+          {
+            "type": "validation",
+            "rules": [
+              {
+                "field": "text",
+                "message": "no !",
+                "forbids": "!"
+              }
+            ],
+            "onInvalid": "invalid"
+          },
+          {
+            "type": "handler",
+            "name": "a",
+            "accepts": "",
+            "response": "A"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "!",
+          "response": "invalid",
+          "trace": []
+        }
+      ]
+    },
+    {
+      "name": "retry repeats a failing handler until it succeeds",
+      "chain": {
+        "steps": [
+          {
+            "type": "retry",
+            "maxAttempts": 3
+          },
+          {
+            "type": "flaky",
+            "name": "f",
+            "failures": 2,
+            "response": "OK"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "x",
+          "response": "OK",
+          "trace": [
+            "f",
+            "f",
+            "f"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "retry rethrows the last failure",
+      "chain": {
+        "steps": [
+          {
+            "type": "retry",
+            "maxAttempts": 2
+          },
+          {
+            "type": "flaky",
+            "name": "f",
+            "failures": 9,
+            "response": "OK"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "x",
+          "error": "failure",
+          "trace": [
+            "f",
+            "f"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "retry does not repeat unhandled requests",
+      "chain": {
+        "steps": [
+          {
+            "type": "retry",
+            "maxAttempts": 3
+          },
+          {
+            "type": "handler",
+            "name": "a",
+            "accepts": "a",
+            "response": "A"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "x",
+          "error": "unhandled",
+          "trace": [
+            "a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "retry does not repeat invalid requests",
+      "chain": {
+        "steps": [
+          {
+            "type": "retry",
+            "maxAttempts": 3
+          },
+          {
+            "type": "middleware",
+            "name": "m",
+            "prefix": ""
+          },
+          {
+            "type": "validation",
+            "rules": [
+              {
+                "field": "",
+                "message": "no !",
+                "forbids": "!"
+              }
+            ]
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "!",
+          "error": "validation",
+          "trace": [
+            "m"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "retry does not repeat requests rejected by a circuit breaker",
+      "chain": {
+        "steps": [
+          {
+            "type": "retry",
+            "maxAttempts": 5
+          },
+          {
+            "type": "middleware",
+            "name": "m",
+            "prefix": ""
+          },
+          {
+            "type": "circuitBreaker",
+            "failureThreshold": 1
+          },
+          {
+            "type": "flaky",
+            "name": "f",
+            "failures": 9,
+            "response": "OK"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "x",
+          "error": "circuitOpen",
+          "trace": [
+            "m",
+            "f",
+            "m"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a timeout fails a slow handler and is retried",
+      "chain": {
+        "steps": [
+          {
+            "type": "retry",
+            "maxAttempts": 2
+          },
+          {
+            "type": "timeout",
+            "milliseconds": 20
+          },
+          {
+            "type": "hang",
+            "name": "h"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "x",
+          "error": "timeout",
+          "trace": [
+            "h",
+            "h"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a circuit breaker rejects requests after consecutive failures",
+      "chain": {
+        "steps": [
+          {
+            "type": "circuitBreaker",
+            "failureThreshold": 2
+          },
+          {
+            "type": "flaky",
+            "name": "f",
+            "failures": 2,
+            "response": "OK"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "x",
+          "error": "failure",
+          "trace": [
+            "f"
+          ]
+        },
+        {
+          "input": "x",
+          "error": "failure",
+          "trace": [
+            "f"
+          ]
+        },
+        {
+          "input": "x",
+          "error": "circuitOpen",
+          "trace": []
+        }
+      ]
+    },
+    {
+      "name": "unhandled requests do not open a circuit breaker",
+      "chain": {
+        "steps": [
+          {
+            "type": "circuitBreaker",
+            "failureThreshold": 1
+          },
+          {
+            "type": "handler",
+            "name": "a",
+            "accepts": "a",
+            "response": "A"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "x",
+          "error": "unhandled",
+          "trace": [
+            "a"
+          ]
+        },
+        {
+          "input": "a",
+          "response": "A",
+          "trace": [
+            "a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "metrics report the outcome and the handler",
+      "chain": {
+        "steps": [
+          {
+            "type": "metrics",
+            "name": "m"
+          },
+          {
+            "type": "middleware",
+            "name": "wrap",
+            "prefix": ""
+          },
+          {
+            "type": "branch",
+            "name": "b",
+            "accepts": "b",
+            "chain": {
+              "steps": [
+                {
+                  "type": "handler",
+                  "name": "b1",
+                  "accepts": "b",
+                  "response": "B"
+                }
+              ]
+            }
+          },
+          {
+            "type": "merge",
+            "chain": {
+              "steps": [
+                {
+                  "type": "handler",
+                  "name": "a",
+                  "accepts": "a",
+                  "response": "A"
+                }
+              ]
+            }
+          },
+          {
+            "type": "flaky",
+            "name": "f",
+            "failures": 1,
+            "response": "OK"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "b",
+          "response": "B",
+          "metrics": [
+            "m:handled:b1",
+            "m:request:completed"
+          ]
+        },
+        {
+          "input": "a",
+          "response": "A",
+          "metrics": [
+            "m:handled:a",
+            "m:request:completed"
+          ]
+        },
+        {
+          "input": "x",
+          "error": "failure",
+          "metrics": [
+            "m:request:failed"
+          ]
+        },
+        {
+          "input": "x",
+          "response": "OK",
+          "metrics": [
+            "m:handled:f",
+            "m:request:completed"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "metrics report the fallback",
+      "chain": {
+        "steps": [
+          {
+            "type": "metrics",
+            "name": "m"
+          },
+          {
+            "type": "handler",
+            "name": "a",
+            "accepts": "a",
+            "response": "A"
+          }
+        ],
+        "fallback": "F"
+      },
+      "requests": [
+        {
+          "input": "x",
+          "response": "F",
+          "metrics": [
+            "m:handled:fallback",
+            "m:request:completed"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "metrics report unhandled requests",
+      "chain": {
+        "steps": [
+          {
+            "type": "metrics",
+            "name": "m"
+          },
+          {
+            "type": "handler",
+            "name": "a",
+            "accepts": "a",
+            "response": "A"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "x",
+          "error": "unhandled",
+          "metrics": [
+            "m:request:unhandled"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a registry orders handlers by order and then by name",
+      "chain": {
+        "steps": [
+          {
+            "type": "registry",
+            "handlers": [
+              {
+                "name": "z",
+                "order": 1,
+                "accepts": "-",
+                "response": "-"
+              },
+              {
+                "name": "b",
+                "order": 1,
+                "accepts": "-",
+                "response": "-"
+              },
+              {
+                "name": "B",
+                "order": 1,
+                "accepts": "-",
+                "response": "-"
+              },
+              {
+                "name": "last",
+                "order": 2,
+                "when": "l",
+                "accepts": "",
+                "response": "L"
+              },
+              {
+                "name": "first",
+                "order": -1,
+                "accepts": "-",
+                "response": "-"
+              }
+            ]
+          }
+        ]
+      },
+      "requests": [
+        {
+          "input": "l",
+          "response": "L",
+          "trace": [
+            "first",
+            "B",
+            "b",
+            "z",
+            "last"
+          ]
+        },
+        {
+          "input": "x",
+          "error": "unhandled",
+          "trace": [
+            "first",
+            "B",
+            "b",
+            "z"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the composition is exported",
+      "chain": {
+        "steps": [
+          {
+            "type": "validation",
+            "rules": []
+          },
+          {
+            "type": "handler",
+            "name": "say \"hi\" <b> #1",
+            "accepts": "a",
+            "response": "A"
+          },
+          {
+            "type": "branch",
+            "name": "billing",
+            "accepts": "b",
+            "chain": {
+              "steps": [
+                {
+                  "type": "handler",
+                  "name": "invoice",
+                  "accepts": "b1",
+                  "response": "I"
+                },
+                {
+                  "type": "when",
+                  "name": "refund",
+                  "accepts": "b2",
+                  "response": "R"
+                }
+              ]
+            }
+          },
+          {
+            "type": "branch",
+            "name": "vip",
+            "accepts": "v",
+            "chain": {
+              "steps": [],
+              "fallback": "V"
+            }
+          },
+          {
+            "type": "merge",
+            "chain": {
+              "steps": [
+                {
+                  "type": "handler",
+                  "name": "merged",
+                  "accepts": "m",
+                  "response": "M"
+                }
+              ]
+            }
+          }
+        ],
+        "fallback": "F"
+      },
+      "requests": [
+        {
+          "input": "m",
+          "response": "M"
+        }
+      ],
+      "composition": {
+        "name": "chain",
+        "kind": "chain",
+        "hasFallback": true,
+        "children": [
+          {
+            "name": "validation",
+            "kind": "middleware",
+            "hasFallback": false,
+            "children": []
+          },
+          {
+            "name": "say \"hi\" <b> #1",
+            "kind": "handler",
+            "hasFallback": false,
+            "children": []
+          },
+          {
+            "name": "billing",
+            "kind": "branch",
+            "hasFallback": false,
+            "children": [
+              {
+                "name": "invoice",
+                "kind": "handler",
+                "hasFallback": false,
+                "children": []
+              },
+              {
+                "name": "refund",
+                "kind": "handler",
+                "hasFallback": false,
+                "children": []
+              }
+            ]
+          },
+          {
+            "name": "vip",
+            "kind": "branch",
+            "hasFallback": true,
+            "children": []
+          },
+          {
+            "name": "chain",
+            "kind": "chain",
+            "hasFallback": false,
+            "children": [
+              {
+                "name": "merged",
+                "kind": "handler",
+                "hasFallback": false,
+                "children": []
+              }
+            ]
+          }
+        ]
+      },
+      "mermaid": "flowchart LR\n  request([\"request\"])\n  n1[\"validation\"]\n  n2[\"say #quot;hi#quot; #lt;b#gt; #35;1\"]\n  n3{\"billing\"}\n  n4[\"invoice\"]\n  n5[\"refund\"]\n  n6{\"vip\"}\n  n7([\"fallback\"])\n  subgraph n8[\"chain\"]\n  n9[\"merged\"]\n  end\n  n10([\"fallback\"])\n  request --> n1\n  n1 --> n2\n  n2 --> n3\n  n3 -- match --> n4\n  n4 --> n5\n  n5 --> n6\n  n3 -- no match --> n6\n  n6 -- match --> n7\n  n6 -- no match --> n9\n  n9 --> n10\n"
+    }
+  ],
+  "notifications": [
+    {
+      "name": "nothing happens without handlers",
+      "strategy": "sequential",
+      "handlers": [],
+      "failures": [],
+      "trace": []
+    },
+    {
+      "name": "every handler receives the notification",
+      "strategy": "sequential",
+      "handlers": [
+        {
+          "name": "a"
+        },
+        {
+          "name": "b"
+        }
+      ],
+      "failures": [],
+      "trace": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "name": "sequential stops at the first failure",
+      "strategy": "sequential",
+      "handlers": [
+        {
+          "name": "a"
+        },
+        {
+          "name": "b",
+          "fails": true
+        },
+        {
+          "name": "c",
+          "fails": true
+        },
+        {
+          "name": "d"
+        }
+      ],
+      "failures": [
+        "b"
+      ],
+      "trace": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "name": "sequentialContinueOnError aggregates the failures",
+      "strategy": "sequentialContinueOnError",
+      "handlers": [
+        {
+          "name": "a"
+        },
+        {
+          "name": "b",
+          "fails": true
+        },
+        {
+          "name": "c",
+          "fails": true
+        },
+        {
+          "name": "d"
+        }
+      ],
+      "failures": [
+        "b",
+        "c"
+      ],
+      "trace": [
+        "a",
+        "b",
+        "c",
+        "d"
+      ]
+    },
+    {
+      "name": "parallel aggregates the failures",
+      "strategy": "parallel",
+      "handlers": [
+        {
+          "name": "a"
+        },
+        {
+          "name": "b",
+          "fails": true
+        },
+        {
+          "name": "c",
+          "fails": true
+        },
+        {
+          "name": "d"
+        }
+      ],
+      "failures": [
+        "b",
+        "c"
+      ],
+      "trace": [
+        "a",
+        "b",
+        "c",
+        "d"
+      ]
+    }
+  ],
+  "retryDelays": [
+    {
+      "baseDelay": 100,
+      "maxDelay": 1000,
+      "backoffFactor": 2,
+      "jitter": 0,
+      "random": 0.5,
+      "delays": [
+        100,
+        200,
+        400,
+        800,
+        1000,
+        1000
+      ]
+    },
+    {
+      "baseDelay": 100,
+      "maxDelay": 1000,
+      "backoffFactor": 3,
+      "jitter": 0.5,
+      "random": 0.5,
+      "delays": [
+        75,
+        225,
+        675,
+        750
+      ]
+    },
+    {
+      "baseDelay": 0,
+      "maxDelay": 1000,
+      "backoffFactor": 2,
+      "jitter": 1,
+      "random": 1,
+      "delays": [
+        0,
+        0
+      ]
+    }
+  ]
+}
