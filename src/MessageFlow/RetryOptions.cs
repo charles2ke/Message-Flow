@@ -9,9 +9,11 @@ public sealed class RetryOptions
     public int MaxAttempts { get; init; } = 3;
 
     /// <summary>Gets the delay before the first retry.</summary>
+    /// <remarks>Values may not exceed 4294967294 milliseconds, the runtime timer limit.</remarks>
     public TimeSpan BaseDelay { get; init; } = TimeSpan.FromMilliseconds(200);
 
     /// <summary>Gets the upper bound of the delay between two attempts.</summary>
+    /// <remarks>Values may not exceed 4294967294 milliseconds, the runtime timer limit.</remarks>
     public TimeSpan MaxDelay { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>Gets the factor the delay is multiplied by after every attempt.</summary>
@@ -60,6 +62,20 @@ public sealed class RetryOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxAttempts, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(BaseDelay, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxDelay, TimeSpan.Zero);
+        if (BaseDelay.TotalMilliseconds > ChainBuilderResilienceExtensions.MaximumDelayMilliseconds)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(BaseDelay),
+                BaseDelay,
+                $"BaseDelay must not exceed {ChainBuilderResilienceExtensions.MaximumDelayMilliseconds} milliseconds.");
+        }
+        if (MaxDelay.TotalMilliseconds > ChainBuilderResilienceExtensions.MaximumDelayMilliseconds)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(MaxDelay),
+                MaxDelay,
+                $"MaxDelay must not exceed {ChainBuilderResilienceExtensions.MaximumDelayMilliseconds} milliseconds.");
+        }
         ArgumentOutOfRangeException.ThrowIfLessThan(BackoffFactor, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(Jitter, 0);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(Jitter, 1);

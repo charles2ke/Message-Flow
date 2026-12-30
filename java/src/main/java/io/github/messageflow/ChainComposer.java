@@ -15,5 +15,5 @@ interface ChainComposer<T, R> {
      * @param observer receives the name of the handler that produced a response, may be {@code null}
      * @return the executable pipeline
      */
-    NextHandler<T, R> compose(NextHandler<T, R> terminal, Consumer<String> observer);
+    ChainNextHandler<T, R> compose(ChainNextHandler<T, R> terminal, Consumer<String> observer);
 }

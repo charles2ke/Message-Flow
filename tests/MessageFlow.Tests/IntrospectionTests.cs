@@ -127,6 +127,89 @@ public class IntrospectionTests
         Assert.Equal(["cancelled"], outcomes);
     }
 
+    [Fact]
+    public async Task Metrics_MatchedBranchFallThrough_ReportsOnlyTheHandledTrunkStep()
+    {
+        var handled = new List<(object? Chain, object? Handler)>();
+        using var listener = CreateHandledListener(handled, "branch-metrics");
+        listener.Start();
+        var chain = Chain.Create<int, string>()
+            .UseBranch(
+                "branch",
+                request => request == 1,
+                branch => branch
+                    .UseMetrics("branch-metrics")
+                    .UseWhen("branch-handler", _ => false, (_, _) => ValueTask.FromResult("branch")))
+            .UseWhen("trunk-handler", _ => true, (_, _) => ValueTask.FromResult("trunk"))
+            .Build();
+
+        Assert.Equal("trunk", await chain.ExecuteAsync(1));
+        Assert.Equal("trunk", await chain.ExecuteAsync(2));
+
+        Assert.Equal([("branch-metrics", "trunk-handler")], handled);
+    }
+
+    [Fact]
+    public async Task Metrics_MergedFragmentFallThrough_ReportsOnlyTheHandledTrunkStep()
+    {
+        var handled = new List<(object? Chain, object? Handler)>();
+        using var listener = CreateHandledListener(handled, "fragment-metrics");
+        listener.Start();
+        var fragment = Chain.Create<int, string>()
+            .UseMetrics("fragment-metrics")
+            .UseBranch(
+                "skipped-branch",
+                _ => false,
+                branch => branch.UseWhen(
+                    "skipped-handler",
+                    _ => true,
+                    (_, _) => ValueTask.FromResult("skipped")));
+        var chain = Chain.Create<int, string>()
+            .Use(fragment)
+            .UseWhen("trunk-handler", _ => true, (_, _) => ValueTask.FromResult("trunk"))
+            .Build();
+
+        Assert.Equal("trunk", await chain.ExecuteAsync(1));
+
+        Assert.Equal([("fragment-metrics", "trunk-handler")], handled);
+    }
+
+    private static System.Diagnostics.Metrics.MeterListener CreateHandledListener(
+        List<(object? Chain, object? Handler)> handled,
+        string chainName)
+    {
+        var listener = new System.Diagnostics.Metrics.MeterListener();
+        listener.InstrumentPublished = (instrument, current) =>
+        {
+            if (instrument.Name == ChainDiagnostics.HandledCounterName)
+            {
+                current.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            object? chain = null;
+            object? handler = null;
+            foreach (var tag in tags)
+            {
+                if (tag.Key == ChainDiagnostics.ChainNameTag)
+                {
+                    chain = tag.Value;
+                }
+                else if (tag.Key == ChainDiagnostics.HandlerNameTag)
+                {
+                    handler = tag.Value;
+                }
+            }
+
+            if (Equals(chain, chainName))
+            {
+                handled.Add((chain, handler));
+            }
+        });
+        return listener;
+    }
+
     private sealed class PassThrough : IHandler<string, string>
     {
         public ValueTask<string> HandleAsync(

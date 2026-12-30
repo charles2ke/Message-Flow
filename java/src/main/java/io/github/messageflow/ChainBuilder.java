@@ -188,9 +188,9 @@ public final class ChainBuilder<T, R> {
 
         steps.add(new Step<>(branch.describe(name, ChainNodeKind.BRANCH), (nextHandler, observer) -> {
             var branchPipeline = branchComposer.compose(nextHandler, observer);
-            return (request, cancellationToken) -> predicate.test(request)
-                    ? branchPipeline.handle(request, cancellationToken)
-                    : nextHandler.handle(request, cancellationToken);
+            return (request, cancellationToken, additionalObserver) -> predicate.test(request)
+                    ? branchPipeline.handle(request, cancellationToken, additionalObserver)
+                    : nextHandler.handle(request, cancellationToken, additionalObserver);
         }, null));
 
         return this;
@@ -555,14 +555,27 @@ public final class ChainBuilder<T, R> {
             // the first step to the last one before composing in the opposite direction.
             var observers = new ArrayList<Consumer<String>>(snapshot.size());
             var last = observer;
+            var localLast = (Consumer<String>) null;
             for (var step : snapshot) {
                 observers.add(last);
                 last = combine(last, step.observer());
+                localLast = combine(localLast, step.observer());
             }
 
-            var pipeline = snapshotFallback == null
-                    ? terminal
-                    : composeFallback(snapshotFallback, snapshotSink, last);
+            var localObserver = localLast;
+            var finalTerminal = terminal;
+            var finalLast = last;
+            ChainNextHandler<T, R> pipeline;
+            if (snapshotFallback == null) {
+                pipeline = (request, cancellationToken, additionalObserver) ->
+                        finalTerminal.handle(request, cancellationToken,
+                                combine(localObserver, additionalObserver));
+            } else {
+                pipeline = (request, cancellationToken, additionalObserver) ->
+                        composeFallback(snapshotFallback, snapshotSink,
+                                combine(finalLast, additionalObserver))
+                                .handle(request, cancellationToken, null);
+            }
 
             for (var i = snapshot.size() - 1; i >= 0; i--) {
                 pipeline = snapshot.get(i).composer().compose(pipeline, observers.get(i));
@@ -580,9 +593,7 @@ public final class ChainBuilder<T, R> {
             Consumer<String> handlerObserver) {
         steps.add(new Step<>(
                 new ChainNode(name, kind, false, List.of()),
-                (nextHandler, observer) -> observer == null
-                        ? (request, cancellationToken) -> handler.handle(request, nextHandler, cancellationToken)
-                        : observe(name, handler, nextHandler, observer),
+                (nextHandler, observer) -> observe(name, handler, nextHandler, observer),
                 handlerObserver));
         return this;
     }
@@ -615,42 +626,44 @@ public final class ChainBuilder<T, R> {
     }
 
     /** Reports the requests reaching the fallback to the sink and to the observer. */
-    private static <T, R> NextHandler<T, R> composeFallback(
+    private static <T, R> ChainNextHandler<T, R> composeFallback(
             NextHandler<T, R> fallback,
             UnhandledSink<T> sink,
             Consumer<String> observer) {
-        NextHandler<T, R> observed = observer == null
-                ? fallback
-                : (request, cancellationToken) -> fallback
-                        .handle(request, cancellationToken)
-                        .thenApply(response -> {
-                            observer.accept("fallback");
-                            return response;
+        return (request, cancellationToken, additionalObserver) -> {
+            var combined = combine(observer, additionalObserver);
+            if (sink != null) {
+                return sink.observe(request, cancellationToken)
+                        .thenCompose(ignored -> fallback.handle(request, cancellationToken))
+                        .thenApply(value -> {
+                            if (combined != null) combined.accept("fallback");
+                            return value;
                         });
-
-        return sink == null
-                ? observed
-                : (request, cancellationToken) -> sink
-                        .observe(request, cancellationToken)
-                        .thenCompose(ignored -> observed.handle(request, cancellationToken));
+            }
+            return fallback.handle(request, cancellationToken).thenApply(value -> {
+                if (combined != null) combined.accept("fallback");
+                return value;
+            });
+        };
     }
 
     /** Reports the handler as the one that produced the response unless it delegated. */
-    private static <T, R> NextHandler<T, R> observe(
+    private static <T, R> ChainNextHandler<T, R> observe(
             String name,
             Handler<T, R> handler,
-            NextHandler<T, R> nextHandler,
+            ChainNextHandler<T, R> nextHandler,
             Consumer<String> observer) {
-        return (request, cancellationToken) -> {
+        return (request, cancellationToken, additionalObserver) -> {
             var delegated = new AtomicBoolean();
             NextHandler<T, R> tracked = (nextRequest, nextToken) -> {
                 delegated.set(true);
-                return nextHandler.handle(nextRequest, nextToken);
+                return nextHandler.handle(nextRequest, nextToken, additionalObserver);
             };
 
             return handler.handle(request, tracked, cancellationToken).thenApply(response -> {
                 if (!delegated.get()) {
-                    observer.accept(name);
+                    var combined = combine(observer, additionalObserver);
+                    if (combined != null) combined.accept(name);
                 }
                 return response;
             });

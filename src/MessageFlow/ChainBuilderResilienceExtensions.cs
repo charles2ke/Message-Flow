@@ -9,6 +9,8 @@ namespace MessageFlow;
 /// </remarks>
 public static class ChainBuilderResilienceExtensions
 {
+    internal const double MaximumDelayMilliseconds = uint.MaxValue - 1d;
+
     /// <summary>
     /// Appends a middleware that fails with <see cref="ChainTimeoutException"/> when the remainder of the
     /// chain does not complete in time.
@@ -16,7 +18,8 @@ public static class ChainBuilderResilienceExtensions
     /// <remarks>
     /// The token received by the remainder of the chain is cancelled when the timeout elapses. A handler
     /// that ignores the token is abandoned: it keeps running in the background and its result is
-    /// discarded. A handler that blocks the calling thread cannot be timed out.
+    /// discarded. A handler that blocks the calling thread cannot be timed out. Durations may not exceed
+    /// 4294967294 milliseconds, the runtime timer limit.
     /// </remarks>
     /// <typeparam name="TRequest">The type of the request flowing through the chain.</typeparam>
     /// <typeparam name="TResponse">The type of the response produced by the chain.</typeparam>
@@ -33,6 +36,13 @@ public static class ChainBuilderResilienceExtensions
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
+        if (timeout.TotalMilliseconds > MaximumDelayMilliseconds)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(timeout),
+                timeout,
+                $"Timeout must not exceed {MaximumDelayMilliseconds} milliseconds.");
+        }
 
         var clock = timeProvider ?? TimeProvider.System;
 

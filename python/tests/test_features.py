@@ -95,9 +95,13 @@ class TestIntrospection:
         assert CustomChain().describe() == ChainNode("CustomChain", ChainNodeKind.EXTERNAL)
 
     def test_composed_chain_without_description(self):
-        chain = ComposedChain(lambda terminal: terminal, 0)
+        def composer(terminal):
+            return terminal
+
+        chain = ComposedChain(composer, 0)
 
         assert chain.describe() == ChainNode("chain", ChainNodeKind.CHAIN)
+        assert chain.composer() is composer
 
 
 class TestMetrics:
@@ -131,6 +135,77 @@ class TestMetrics:
             asyncio.run(chain.execute("a"))
 
         assert metrics.entries == [("chain", "cancelled")]
+
+    def test_branch_metrics_follow_only_entered_branch_fallthroughs(self):
+        async def run():
+            metrics = RecordingMetrics()
+            both_reached = asyncio.Event()
+            reached = []
+
+            async def parent_handler(request, token):
+                reached.append(request)
+                if len(reached) == 2:
+                    both_reached.set()
+                await both_reached.wait()
+                return request
+
+            def configure(branch):
+                branch.use_metrics(metrics, "branch").use_when(
+                    lambda request: False, echo, "branch-handler"
+                )
+
+            chain = (
+                ChainBuilder()
+                .use_branch(lambda request: request == "entered", configure)
+                .use_when(lambda request: True, parent_handler, "parent-handler")
+                .build()
+            )
+
+            assert await asyncio.gather(chain.execute("entered"), chain.execute("skipped")) == [
+                "entered",
+                "skipped",
+            ]
+            return metrics.entries
+
+        entries = asyncio.run(run())
+
+        assert entries.count(("branch", "parent-handler")) == 1
+        assert entries.count(("branch", "completed")) == 1
+
+    def test_merged_chain_metrics_follow_parent_fallthrough(self):
+        metrics = RecordingMetrics()
+        fragment = (
+            ChainBuilder()
+            .use_metrics(metrics, "fragment")
+            .use_when(lambda request: False, echo, "fragment-handler")
+            .build()
+        )
+        chain = (
+            ChainBuilder()
+            .use(fragment)
+            .use_when(lambda request: True, echo, "parent-handler")
+            .build()
+        )
+
+        assert asyncio.run(chain.execute("a")) == "a"
+
+        assert metrics.entries.count(("fragment", "parent-handler")) == 1
+        assert metrics.entries.count(("fragment", "completed")) == 1
+
+    def test_merged_chain_metrics_follow_parent_fallback(self):
+        metrics = RecordingMetrics()
+        fragment = (
+            ChainBuilder()
+            .use_metrics(metrics, "fragment")
+            .use_when(lambda request: False, echo, "fragment-handler")
+            .build()
+        )
+        chain = ChainBuilder().use(fragment).with_fallback(echo).build()
+
+        assert asyncio.run(chain.execute("a")) == "a"
+
+        assert metrics.entries.count(("fragment", "fallback")) == 1
+        assert metrics.entries.count(("fragment", "completed")) == 1
 
 
 class TestUnhandledSink:

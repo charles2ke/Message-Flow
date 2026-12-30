@@ -96,6 +96,82 @@ class FeaturesTest {
         }
 
         @Test
+        void branchMetricsFallThroughToTheParentHandler() {
+            var metrics = new RecordingMetrics();
+            var chain = Chain.<Integer, String>create()
+                    .useMetrics(metrics, "parent")
+                    .useBranch(
+                            request -> request > 10,
+                            branch -> branch
+                                    .useMetrics(metrics, "branch")
+                                    .useWhen(
+                                            "branch-handler",
+                                            request -> false,
+                                            (request, token) -> completed("branch")))
+                    .use("parent-handler", (request, next, token) -> completed("parent"))
+                    .build();
+
+            assertEquals("parent", join(chain.execute(20)));
+
+            assertEquals(
+                    List.of(
+                            "parent:parent-handler",
+                            "branch:parent-handler",
+                            "branch:COMPLETED",
+                            "parent:COMPLETED"),
+                    metrics.entries);
+        }
+
+        @Test
+        void skippedBranchDoesNotNotifyBranchMetrics() {
+            var metrics = new RecordingMetrics();
+            var chain = Chain.<Integer, String>create()
+                    .useMetrics(metrics, "parent")
+                    .useBranch(
+                            request -> false,
+                            branch -> branch
+                                    .useMetrics(metrics, "branch")
+                                    .useWhen(
+                                            "branch-handler",
+                                            request -> true,
+                                            (request, token) -> completed("branch")))
+                    .withFallback((request, token) -> completed("fallback"))
+                    .build();
+
+            assertEquals("fallback", join(chain.execute(20)));
+
+            assertEquals(
+                    List.of("parent:fallback", "parent:COMPLETED"),
+                    metrics.entries);
+        }
+
+        @Test
+        void mergedMetricsFallThroughToTheParentFallback() {
+            var metrics = new RecordingMetrics();
+            var fragment = Chain.<Integer, String>create()
+                    .useMetrics(metrics, "fragment")
+                    .useWhen(
+                            "fragment-handler",
+                            request -> request == 1,
+                            (request, token) -> completed("fragment"));
+            var chain = Chain.<Integer, String>create()
+                    .useMetrics(metrics, "parent")
+                    .use(fragment)
+                    .withFallback((request, token) -> completed("fallback"))
+                    .build();
+
+            assertEquals("fallback", join(chain.execute(2)));
+
+            assertEquals(
+                    List.of(
+                            "parent:fallback",
+                            "fragment:fallback",
+                            "fragment:COMPLETED",
+                            "parent:COMPLETED"),
+                    metrics.entries);
+        }
+
+        @Test
         void recordsCancelledRequests() {
             var metrics = new RecordingMetrics();
             var source = new CancellationTokenSource();

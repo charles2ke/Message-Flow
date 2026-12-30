@@ -10,6 +10,27 @@ public sealed class ChainBuilder<TRequest, TResponse>
     private readonly List<Step> _steps = [];
     private NextHandler<TRequest, TResponse>? _fallback;
     private Func<TRequest, CancellationToken, ValueTask>? _unhandledSink;
+    private static readonly AsyncLocal<Action<string>?> _activeHandledObserver = new();
+
+    internal static void NotifyActiveHandledObserver(string handlerName)
+        => _activeHandledObserver.Value?.Invoke(handlerName);
+
+    internal static Action<string>? CaptureActiveHandledObserver(Action<string>? observer)
+    {
+        var previous = _activeHandledObserver.Value;
+        _activeHandledObserver.Value = observer is null ? previous : CombineObservers(previous, observer);
+        return previous;
+    }
+
+    internal static void RestoreActiveHandledObserver(Action<string>? previous)
+        => _activeHandledObserver.Value = previous;
+
+    private static Action<string>? CombineObservers(Action<string>? first, Action<string>? second)
+    {
+        if (first is null) return second;
+        if (second is null) return first;
+        return name => { first(name); second(name); };
+    }
 
     /// <summary>
     /// Appends a handler to the end of the chain.
@@ -292,9 +313,30 @@ public sealed class ChainBuilder<TRequest, TResponse>
     {
         _steps.Add(new Step(
             new ChainNode(name, kind, false, []),
-            (nextHandler, observer) => observer is null
-                ? (request, cancellationToken) => handler.HandleAsync(request, nextHandler, cancellationToken)
-                : Observe(name, handler, nextHandler, observer),
+            (nextHandler, observer) =>
+            {
+                if (observer is not null)
+                    return Observe(name, handler, nextHandler, observer);
+
+                return async (request, cancellationToken) =>
+                {
+                    var delegated = false;
+                    var response = await handler.HandleAsync(
+                        request,
+                        (nextRequest, nextToken) =>
+                        {
+                            delegated = true;
+                            return nextHandler(nextRequest, nextToken);
+                        },
+                        cancellationToken).ConfigureAwait(false);
+
+                    if (!delegated)
+                    {
+                        NotifyActiveHandledObserver(name);
+                    }
+                    return response;
+                };
+            },
             handlerObserver));
         return this;
     }
@@ -341,11 +383,6 @@ public sealed class ChainBuilder<TRequest, TResponse>
         Func<TRequest, CancellationToken, ValueTask>? unhandledSink,
         Action<string>? observer)
     {
-        if (unhandledSink is null && observer is null)
-        {
-            return fallback;
-        }
-
         return async (request, cancellationToken) =>
         {
             if (unhandledSink is not null)
@@ -355,6 +392,10 @@ public sealed class ChainBuilder<TRequest, TResponse>
 
             var response = await fallback(request, cancellationToken).ConfigureAwait(false);
             observer?.Invoke("fallback");
+            if (observer is null)
+            {
+                NotifyActiveHandledObserver("fallback");
+            }
             return response;
         };
     }
@@ -379,7 +420,12 @@ public sealed class ChainBuilder<TRequest, TResponse>
 
             if (!delegated)
             {
-                observer(name);
+                NotifyActiveHandledObserver(name);
+                if (observer is not null)
+                {
+                    // Retain legacy static composition observers without relying on them for nested metrics.
+                    observer(name);
+                }
             }
 
             return response;

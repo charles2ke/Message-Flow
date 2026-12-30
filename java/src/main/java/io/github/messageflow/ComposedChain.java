@@ -14,7 +14,7 @@ import java.util.concurrent.CompletionStage;
 public final class ComposedChain<T, R> implements Chain<T, R> {
 
     private final ChainComposer<T, R> composer;
-    private final NextHandler<T, R> pipeline;
+    private final ChainNextHandler<T, R> pipeline;
     private final int count;
     private final ChainNode description;
 
@@ -28,8 +28,8 @@ public final class ComposedChain<T, R> implements Chain<T, R> {
         this.description = description;
         this.pipeline = composer.compose(
                 unhandledSink == null
-                        ? ComposedChain::unhandled
-                        : (request, cancellationToken) -> unhandledSink
+                        ? (request, cancellationToken, additionalObserver) -> unhandled(request, cancellationToken)
+                        : (request, cancellationToken, additionalObserver) -> unhandledSink
                                 .observe(request, cancellationToken)
                                 .thenCompose(ignored -> unhandled(request, cancellationToken)),
                 null);
@@ -59,7 +59,7 @@ public final class ComposedChain<T, R> implements Chain<T, R> {
     @Override
     public CompletionStage<R> execute(T request, CancellationToken cancellationToken) {
         Objects.requireNonNull(cancellationToken, "cancellationToken");
-        return pipeline.handle(request, cancellationToken);
+        return pipeline.handle(request, cancellationToken, null);
     }
 
     private static <T, R> CompletionStage<R> unhandled(T request, CancellationToken cancellationToken) {

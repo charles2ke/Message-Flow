@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import time
 from collections.abc import Awaitable, Iterable, Sequence
+from contextvars import ContextVar
 from typing import Callable, Generic, NamedTuple, Optional, TypeVar, Union
 
 from ._cancellation import CancellationToken, CancellationTokenSource
@@ -24,6 +25,9 @@ R = TypeVar("R")
 
 # Observer: receives the name of the handler that produced each response
 Observer = Callable[[str], None]
+_active_observers: ContextVar[tuple[Observer, ...]] = ContextVar(
+    "messageflow_active_observers", default=()
+)
 
 # Composer: function that takes a terminal NextHandler, and an Observer or None when the pipeline is
 # not observed, and returns a composed NextHandler
@@ -60,6 +64,7 @@ class ComposedChain(Chain[T, R]):
         handler_count: int,
         description: Optional[ChainNode] = None,
         unhandled_sink: Optional[UnhandledSink[T]] = None,
+        nested_composer: Optional[Composer[T, R]] = None,
     ) -> None:
         """
         Create a composed chain.
@@ -74,6 +79,7 @@ class ComposedChain(Chain[T, R]):
         self._count = handler_count
         self._description = description or ChainNode("chain", ChainNodeKind.CHAIN)
         self._unhandled_sink = unhandled_sink
+        self._nested_composer = nested_composer or composer
         self._pipeline = composer(self._unhandled)
 
     def describe(self) -> ChainNode:
@@ -184,13 +190,15 @@ class ChainBuilder(Generic[T, R]):
 
         # Check if it's another ChainBuilder
         if isinstance(handler, ChainBuilder):
-            self._steps.append(_Step(handler._describe(), handler._create_composer()))
+            self._steps.append(
+                _Step(handler._describe(), handler._create_composer(propagate_observer=True))
+            )
             return self
 
         # Check if it's a Chain
         if isinstance(handler, Chain):
             if isinstance(handler, ComposedChain):
-                self._steps.append(_Step(handler.describe(), handler.composer()))
+                self._steps.append(_Step(handler.describe(), handler._nested_composer))
                 return self
 
             # Custom Chain implementation - execute as-is and terminate
@@ -293,7 +301,7 @@ class ChainBuilder(Generic[T, R]):
 
         branch = ChainBuilder[T, R]()
         configure(branch)
-        branch_composer = branch._create_composer()
+        branch_composer = branch._create_composer(propagate_observer=True)
 
         def branch_step_composer(
             next_handler: NextHandler[T, R], observer: Optional[Observer]
@@ -687,7 +695,11 @@ class ChainBuilder(Generic[T, R]):
             The composed chain.
         """
         return ComposedChain(
-            self._create_composer(), len(self._steps), self._describe(), self._unhandled_sink
+            self._create_composer(),
+            len(self._steps),
+            self._describe(),
+            self._unhandled_sink,
+            self._create_composer(propagate_observer=True),
         )
 
     def _add(
@@ -702,13 +714,7 @@ class ChainBuilder(Generic[T, R]):
         def composer(
             next_handler: NextHandler[T, R], observer: Optional[Observer]
         ) -> NextHandler[T, R]:
-            if observer is not None:
-                return _observe(name, handler, next_handler, observer)
-
-            async def wrapper(request: T, token: CancellationToken) -> R:
-                return await handler(request, next_handler, token)
-
-            return wrapper
+            return _observe(name, handler, next_handler, observer)
 
         self._steps.append(_Step(ChainNode(name, kind), composer, handler_observer))
         return self
@@ -720,7 +726,7 @@ class ChainBuilder(Generic[T, R]):
         children = tuple(step.node for step in self._steps)
         return ChainNode(name, kind, self._fallback is not None, children)
 
-    def _create_composer(self) -> Composer[T, R]:
+    def _create_composer(self, propagate_observer: bool = False) -> Composer[T, R]:
         """
         Snapshot the configured handlers into an open composition.
 
@@ -731,10 +737,16 @@ class ChainBuilder(Generic[T, R]):
         snapshot = list(self._steps)
         fallback = self._fallback
         unhandled_sink = self._unhandled_sink
+        local_observer = None
+        for step in snapshot:
+            local_observer = _combine(local_observer, step.observer)
 
         def composer(
             terminal: NextHandler[T, R], observer: Optional[Observer] = None
         ) -> NextHandler[T, R]:
+            if propagate_observer and local_observer is not None:
+                terminal = _with_active_observer(terminal, local_observer)
+
             # An observer only sees the steps registered after it, so the observers accumulate from
             # the first step to the last one before composing in the opposite direction.
             observers = []
@@ -789,15 +801,12 @@ def _compose_fallback(
     observer: Optional[Observer],
 ) -> NextHandler[T, R]:
     """Report the requests reaching the fallback to the sink and to the observer."""
-    if unhandled_sink is None and observer is None:
-        return fallback
 
     async def wrapper(request: T, token: CancellationToken) -> R:
         if unhandled_sink is not None:
             await unhandled_sink(request, token)
         response = await fallback(request, token)
-        if observer is not None:
-            observer("fallback")
+        _notify_observers(observer, "fallback")
         return response
 
     return wrapper
@@ -807,7 +816,7 @@ def _observe(
     name: str,
     handler: Callable[[T, NextHandler[T, R], CancellationToken], Awaitable[R]],
     next_handler: NextHandler[T, R],
-    observer: Observer,
+    observer: Optional[Observer],
 ) -> NextHandler[T, R]:
     """Report the handler as the one that produced the response unless it delegated."""
 
@@ -821,8 +830,30 @@ def _observe(
 
         response = await handler(request, tracked_next, token)
         if not delegated:
-            observer(name)
+            _notify_observers(observer, name)
         return response
+
+    return wrapper
+
+
+def _notify_observers(observer: Optional[Observer], name: str) -> None:
+    """Notify composed observers and observers active for this invocation."""
+    if observer is not None:
+        observer(name)
+    for active_observer in _active_observers.get():
+        active_observer(name)
+
+
+def _with_active_observer(next_handler: NextHandler[T, R], observer: Observer) -> NextHandler[T, R]:
+    """Propagate a nested chain's observers only while its continuation is executing."""
+
+    async def wrapper(request: T, token: CancellationToken) -> R:
+        active = _active_observers.get()
+        context_token = _active_observers.set(active + (observer,))
+        try:
+            return await next_handler(request, token)
+        finally:
+            _active_observers.reset(context_token)
 
     return wrapper
 

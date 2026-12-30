@@ -185,7 +185,12 @@ public class ResilienceTests
         var builder = Chain.Create<string, string>();
 
         Assert.Throws<ArgumentOutOfRangeException>(() => builder.UseTimeout(TimeSpan.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.UseTimeout(TimeSpan.MaxValue));
         Assert.Throws<ArgumentOutOfRangeException>(() => builder.UseRetry(new RetryOptions { MaxAttempts = 0 }));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => builder.UseRetry(new RetryOptions { BaseDelay = TimeSpan.MaxValue }));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => builder.UseRetry(new RetryOptions { MaxDelay = TimeSpan.MaxValue }));
         Assert.Throws<ArgumentOutOfRangeException>(() => builder.UseRetry(new RetryOptions { Jitter = 1.1 }));
         Assert.Throws<ArgumentOutOfRangeException>(() => builder.UseRetry(new RetryOptions { BackoffFactor = 0.5 }));
         Assert.Throws<ArgumentOutOfRangeException>(() => new RetryOptions().GetDelay(0));

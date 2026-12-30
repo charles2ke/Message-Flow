@@ -172,6 +172,11 @@ public static class ChainBuilderDiagnosticsExtensions
             {
                 var timestamp = Stopwatch.GetTimestamp();
                 var outcome = "completed";
+                var previousObserver = ChainBuilder<TRequest, TResponse>.CaptureActiveHandledObserver(
+                    handlerName => ChainDiagnostics.HandledCounter.Add(
+                        1,
+                        chainTag,
+                        new KeyValuePair<string, object?>(ChainDiagnostics.HandlerNameTag, handlerName)));
 
                 try
                 {
@@ -195,12 +200,9 @@ public static class ChainBuilderDiagnosticsExtensions
                         Stopwatch.GetElapsedTime(timestamp).TotalSeconds,
                         chainTag,
                         outcomeTag);
+                    ChainBuilder<TRequest, TResponse>.RestoreActiveHandledObserver(previousObserver);
                 }
-            },
-            handlerName => ChainDiagnostics.HandledCounter.Add(
-                1,
-                chainTag,
-                new KeyValuePair<string, object?>(ChainDiagnostics.HandlerNameTag, handlerName)));
+            });
     }
 
     private static string Elapsed(long timestamp)
