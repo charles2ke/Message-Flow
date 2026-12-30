@@ -53,7 +53,15 @@ public final class ChainStreams {
         @Override
         public void onSubscribe(Flow.Subscription subscription) {
             this.subscription = subscription;
+            boolean alreadyCancelled = cancellationToken.isCancellationRequested();
+            if (alreadyCancelled) {
+                cancelled = true;
+                subscription.cancel();
+            }
             subscriber.onSubscribe(subscription);
+            if (alreadyCancelled) {
+                subscriber.onError(new CancellationException("The operation was cancelled."));
+            }
         }
 
         @Override
@@ -81,7 +89,15 @@ public final class ChainStreams {
 
         @Override
         public void onComplete() {
-            if (!cancelled) {
+            if (cancelled) {
+                return;
+            }
+
+            if (cancellationToken.isCancellationRequested()) {
+                cancelled = true;
+                subscription.cancel();
+                subscriber.onError(new CancellationException("The operation was cancelled."));
+            } else {
                 subscriber.onComplete();
             }
         }

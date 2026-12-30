@@ -17,6 +17,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -448,6 +449,50 @@ class FeaturesTest {
             assertFails(CancellationException.class, subscriber.result);
             assertEquals(List.of(0), subscriber.items);
             assertTrue(upstream.get().cancelled);
+            assertEquals(1, subscriber.signals.get());
+        }
+
+        @Test
+        void stopStreamingWhenAlreadyCancelledAtSubscription() {
+            var upstream = new AtomicReference<IterableSubscription>();
+            var source = new CancellationTokenSource();
+            source.cancel();
+            var subscriber = new CollectingSubscriber(null);
+
+            join(ChainStreams.stream(streamingChain(upstream), 5, source.token())).subscribe(subscriber);
+
+            assertFails(CancellationException.class, subscriber.result);
+            assertTrue(upstream.get().cancelled);
+            assertTrue(subscriber.items.isEmpty());
+            assertEquals(1, subscriber.signals.get());
+        }
+
+        @Test
+        void stopStreamingWhenCancelledBeforeCompletion() {
+            var source = new CancellationTokenSource();
+            var upstreamCancelled = new AtomicBoolean();
+            Chain<Integer, Flow.Publisher<Integer>> chain = Chain.<Integer, Flow.Publisher<Integer>>create()
+                    .use((request, next, token) -> completed(subscriber -> subscriber.onSubscribe(
+                            new Flow.Subscription() {
+                                @Override
+                                public void request(long count) {
+                                    source.cancel();
+                                    subscriber.onComplete();
+                                }
+
+                                @Override
+                                public void cancel() {
+                                    upstreamCancelled.set(true);
+                                }
+                            })))
+                    .build();
+            var subscriber = new CollectingSubscriber(null);
+
+            join(ChainStreams.stream(chain, 1, source.token())).subscribe(subscriber);
+
+            assertFails(CancellationException.class, subscriber.result);
+            assertTrue(upstreamCancelled.get());
+            assertTrue(subscriber.items.isEmpty());
             assertEquals(1, subscriber.signals.get());
         }
 
