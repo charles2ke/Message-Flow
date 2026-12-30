@@ -123,6 +123,19 @@ class FeaturesTest {
         }
 
         @Test
+        void branchMetricsTrackParentHandlersWithoutParentMetrics() {
+            var metrics = new RecordingMetrics();
+            var chain = Chain.<Integer, String>create()
+                    .useBranch(request -> true, branch -> branch.useMetrics(metrics, "branch"))
+                    .use("middleware", (request, next, token) -> next.handle(request, token))
+                    .use("parent-handler", (request, next, token) -> completed("parent"))
+                    .build();
+
+            assertEquals("parent", join(chain.execute(20)));
+            assertEquals(List.of("branch:parent-handler", "branch:COMPLETED"), metrics.entries);
+        }
+
+        @Test
         void skippedBranchDoesNotNotifyBranchMetrics() {
             var metrics = new RecordingMetrics();
             var chain = Chain.<Integer, String>create()

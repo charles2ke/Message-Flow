@@ -134,7 +134,11 @@ class ComposedChain(Chain[T, R]):
         """
         if cancellation_token is None:
             cancellation_token = CancellationToken.none()
-        return await self._pipeline(request, cancellation_token)
+        ambient_token = _active_observers.set(())
+        try:
+            return await self._pipeline(request, cancellation_token)
+        finally:
+            _active_observers.reset(ambient_token)
 
     async def _unhandled(self, request: T, cancellation_token: CancellationToken) -> R:
         """Terminal handler that raises UnhandledRequestError."""
@@ -205,7 +209,11 @@ class ChainBuilder(Generic[T, R]):
             async def external_chain(
                 request: T, ignored_next: NextHandler[T, R], token: CancellationToken
             ) -> R:
-                return await handler.execute(request, token)
+                ambient_token = _active_observers.set(())
+                try:
+                    return await handler.execute(request, token)
+                finally:
+                    _active_observers.reset(ambient_token)
 
             return self._add(name or type(handler).__name__, ChainNodeKind.EXTERNAL, external_chain)
 
@@ -821,6 +829,11 @@ def _observe(
     """Report the handler as the one that produced the response unless it delegated."""
 
     async def wrapper(request: T, token: CancellationToken) -> R:
+        if observer is None and not _active_observers.get():
+            return await handler(request, next_handler, token)
+        return await observe(request, token)
+
+    async def observe(request: T, token: CancellationToken) -> R:
         delegated = False
 
         def tracked_next(next_request: T, next_token: CancellationToken) -> Awaitable[R]:

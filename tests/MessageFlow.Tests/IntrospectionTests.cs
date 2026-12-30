@@ -174,6 +174,65 @@ public class IntrospectionTests
         Assert.Equal([("fragment-metrics", "trunk-handler")], handled);
     }
 
+    [Fact]
+    public async Task Metrics_IndependentExecution_DoesNotInheritObserver()
+    {
+        var handled = new List<(object? Chain, object? Handler)>();
+        using var listener = CreateHandledListener(handled, "outer-isolation");
+        listener.Start();
+        var helper = Chain.Create<int, string>()
+            .UseWhen("helper", _ => true, async (_, _) =>
+            {
+                await Task.Yield();
+                return "helper";
+            })
+            .Build();
+        var outer = Chain.Create<int, string>()
+            .UseMetrics("outer-isolation")
+            .Use("outer", async (request, _, token) => await helper.ExecuteAsync(request, token))
+            .Build();
+
+        Assert.Equal("helper", await outer.ExecuteAsync(1));
+        Assert.Equal([("outer-isolation", "outer")], handled);
+    }
+
+    [Fact]
+    public async Task Metrics_NestedObservers_BothSeeBranchHandler()
+    {
+        var handled = new List<(object? Chain, object? Handler)>();
+        using var outerListener = CreateHandledListener(handled, "nested-outer");
+        using var innerListener = CreateHandledListener(handled, "nested-inner");
+        outerListener.Start();
+        innerListener.Start();
+        var chain = Chain.Create<int, string>()
+            .UseMetrics("nested-outer")
+            .UseBranch(_ => true, branch => branch
+                .UseMetrics("nested-inner")
+                .UseWhen("nested-handler", _ => true, (_, _) => ValueTask.FromResult("done")))
+            .Build();
+
+        Assert.Equal("done", await chain.ExecuteAsync(1));
+        Assert.Equal([("nested-outer", "nested-handler"), ("nested-inner", "nested-handler")], handled);
+    }
+
+    [Fact]
+    public async Task UnobservedExecution_ReusesContinuation()
+    {
+        var continuations = new List<NextHandler<int, string>>();
+        var chain = Chain.Create<int, string>()
+            .Use((request, next, token) =>
+            {
+                continuations.Add(next);
+                return next(request, token);
+            })
+            .UseWhen(_ => true, (_, _) => ValueTask.FromResult("done"))
+            .Build();
+
+        Assert.Equal("done", await chain.ExecuteAsync(1));
+        Assert.Equal("done", await chain.ExecuteAsync(2));
+        Assert.Same(continuations[0], continuations[1]);
+    }
+
     private static System.Diagnostics.Metrics.MeterListener CreateHandledListener(
         List<(object? Chain, object? Handler)> handled,
         string chainName)

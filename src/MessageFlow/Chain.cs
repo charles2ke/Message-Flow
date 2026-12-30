@@ -26,8 +26,7 @@ public sealed class Chain<TRequest, TResponse> : IChain<TRequest, TResponse>
                 {
                     await unhandledSink(request, cancellationToken).ConfigureAwait(false);
                     throw new UnhandledRequestException();
-                },
-            null);
+                });
     }
 
     /// <summary>
@@ -45,5 +44,15 @@ public sealed class Chain<TRequest, TResponse> : IChain<TRequest, TResponse>
 
     /// <inheritdoc />
     public ValueTask<TResponse> ExecuteAsync(TRequest request, CancellationToken cancellationToken = default)
-        => _pipeline(request, cancellationToken);
+    {
+        var previous = ChainBuilder<TRequest, TResponse>.ClearActiveHandledObserver();
+        try
+        {
+            return _pipeline(request, cancellationToken);
+        }
+        finally
+        {
+            ChainBuilder<TRequest, TResponse>.RestoreActiveHandledObserver(previous);
+        }
+    }
 }

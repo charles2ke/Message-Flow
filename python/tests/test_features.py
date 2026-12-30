@@ -105,6 +105,19 @@ class TestIntrospection:
 
 
 class TestMetrics:
+    def test_unobserved_handlers_reuse_continuation(self):
+        continuations = []
+
+        async def passthrough(request, next_handler, token):
+            continuations.append(next_handler)
+            return await next_handler(request, token)
+
+        chain = ChainBuilder().use(passthrough).use_when(lambda _: True, echo).build()
+
+        assert asyncio.run(chain.execute("a")) == "a"
+        assert asyncio.run(chain.execute("b")) == "b"
+        assert continuations[0] is continuations[1]
+
     def test_nested_metrics_observe_the_same_handler(self):
         metrics = RecordingMetrics()
         chain = (
@@ -171,6 +184,39 @@ class TestMetrics:
 
         assert entries.count(("branch", "parent-handler")) == 1
         assert entries.count(("branch", "completed")) == 1
+
+    def test_independent_chain_execution_isolates_ambient_branch_metrics(self):
+        branch_metrics = RecordingMetrics()
+        helper_metrics = RecordingMetrics()
+        helper = (
+            ChainBuilder()
+            .use_metrics(helper_metrics, "helper")
+            .use_when(lambda request: True, echo, "helper-handler")
+            .build()
+        )
+
+        async def parent_handler(request, token):
+            return await helper.execute(request)
+
+        def configure(branch):
+            branch.use_metrics(branch_metrics, "branch").use_when(
+                lambda request: False, echo, "branch-handler"
+            )
+
+        chain = (
+            ChainBuilder()
+            .use_branch(lambda request: True, configure)
+            .use_when(lambda request: True, parent_handler, "parent-handler")
+            .build()
+        )
+
+        assert asyncio.run(chain.execute("a")) == "a"
+
+        assert ("branch", "parent-handler") in branch_metrics.entries
+        assert ("branch", "completed") in branch_metrics.entries
+        assert ("branch", "helper-handler") not in branch_metrics.entries
+        assert ("helper", "helper-handler") in helper_metrics.entries
+        assert ("helper", "completed") in helper_metrics.entries
 
     def test_merged_chain_metrics_follow_parent_fallthrough(self):
         metrics = RecordingMetrics()

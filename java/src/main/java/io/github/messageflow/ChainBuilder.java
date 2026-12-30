@@ -653,7 +653,13 @@ public final class ChainBuilder<T, R> {
             Handler<T, R> handler,
             ChainNextHandler<T, R> nextHandler,
             Consumer<String> observer) {
+        NextHandler<T, R> untracked = (request, cancellationToken) ->
+                nextHandler.handle(request, cancellationToken, null);
         return (request, cancellationToken, additionalObserver) -> {
+            if (observer == null && additionalObserver == null) {
+                return handler.handle(request, untracked, cancellationToken);
+            }
+
             var delegated = new AtomicBoolean();
             NextHandler<T, R> tracked = (nextRequest, nextToken) -> {
                 delegated.set(true);

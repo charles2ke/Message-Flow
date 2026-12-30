@@ -77,6 +77,28 @@ class ChainBuilderTest {
     }
 
     @Test
+    void unobservedHandlersReuseContinuationAndReturnOriginalStage() {
+        var continuations = new ArrayList<NextHandler<Integer, String>>();
+        var response = new CompletableFuture<String>();
+        var source = new CancellationTokenSource();
+        var chain = Chain.<Integer, String>create()
+                .use((request, next, token) -> {
+                    continuations.add(next);
+                    return next.handle(request + 1, token);
+                })
+                .use((request, next, token) -> {
+                    assertEquals(2, request);
+                    assertSame(source.token(), token);
+                    return response;
+                })
+                .build();
+
+        assertSame(response, chain.execute(1, source.token()));
+        assertSame(response, chain.execute(1, source.token()));
+        assertSame(continuations.get(0), continuations.get(1));
+    }
+
+    @Test
     void handlerImplementationIsInvoked() {
         var chain = Chain.<Integer, String>create()
                 .use(new EvenHandler())
